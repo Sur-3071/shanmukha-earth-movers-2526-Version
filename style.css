@@ -75,3 +75,61 @@ body[data-theme="dark"] .storage-status.connected { color: #bbf7d0; background: 
 /* Household expense report metric */
 .metric-household .metric-icon{background:#ffe4e6;color:#be123c}
 body[data-theme="dark"] .metric-household .metric-icon{background:#4c1d2b;color:#fda4af}
+
+.status-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.28rem 0.75rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: transform 0.12s ease, filter 0.12s ease;
+}
+
+.status-pill-btn:hover {
+  filter: brightness(0.95);
+  transform: translateY(-1px);
+}
+
+/* Pending -> Red */
+.status-pill-btn.is-pending {
+  background-color: #fee2e2;
+  color: #991b1b;
+  border-color: #f87171;
+}
+
+/* Partial -> Yellow */
+.status-pill-btn.is-partial {
+  background-color: #fef9c3;
+  color: #854d0e;
+  border-color: #facc15;
+}
+
+/* Completed -> Green */
+.status-pill-btn.is-completed {
+  background-color: #dcfce7;
+  color: #166534;
+  border-color: #4ade80;
+}
+
+body[data-theme="dark"] .status-pill-btn.is-pending {
+  background-color: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+body[data-theme="dark"] .status-pill-btn.is-partial {
+  background-color: rgba(250, 204, 21, 0.2);
+  color: #fde047;
+  border-color: rgba(250, 204, 21, 0.45);
+}
+
+body[data-theme="dark"] .status-pill-btn.is-completed {
+  background-color: rgba(34, 197, 94, 0.2);
+  color: #86efac;
+  border-color: rgba(74, 222, 128, 0.45);
+}

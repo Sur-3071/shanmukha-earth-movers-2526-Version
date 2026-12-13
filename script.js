@@ -2,8 +2,8 @@ import { db, ref, get, set } from "./firebase.js";
 
 const STORAGE_KEY = "debtClearanceTracker.v4";
 const DEFAULT_CYCLE_START = "2026-12-15";
-const TARGETS = { Dad: 45000, Me: 35000 };
-const PEOPLE = ["Dad", "Me"];
+const TARGETS = { Dad: 45000, Suresh: 35000 };
+const PEOPLE = ["Dad", "Suresh"];
 const FIREBASE_ROOT = "DebtClearanceTracker";
 let state = { debts: [], transactions: [], contributionStartDate: DEFAULT_CYCLE_START };
 let modalAction = null;
@@ -267,8 +267,111 @@ function buildMonthlyRows(person) {
  const keys=[...new Set([...createMonthKeys(),...Object.keys(contributions).filter(k=>k>=getCycleStart().slice(0,7))])].sort();let pending=0,carry=0;const rows=[];
  keys.forEach(key=>{const contributed=contributions[key]||0,target=TARGETS[person],previousPending=pending,carryIn=carry,available=contributed+carryIn;const pendingCleared=Math.min(previousPending,available);const afterArrears=Math.max(0,available-pendingCleared);const currentCovered=Math.min(target,afterArrears);const currentShortfall=Math.max(0,target-currentCovered);pending=Math.max(0,previousPending-pendingCleared)+currentShortfall;carry=Math.max(0,afterArrears-target);const carryUsed=Math.min(carryIn,Math.max(0,target-Math.max(0,contributed-(previousPending-pendingCleared))));rows.push({key,person,target,contributed,previousPending,pendingCleared,currentShortfall,carryUsed,finalPending:pending,remainingCarryForward:carry,status:pending<=0?"Complete":contributed>0?"Partial":"Pending"});});return rows;
 }
-function renderMonthlyReport() { renderPersonRows("Dad","dadMonthlyBody");renderPersonRows("Me","meMonthlyBody"); }
-function renderPersonRows(person,bodyId) { const body=document.getElementById(bodyId);body.replaceChildren();const rows=buildMonthlyRows(person);const totals=rows.reduce((a,r)=>{a.target+=r.target;a.contributed+=r.contributed;a.previousPending+=r.previousPending;a.pendingCleared+=r.pendingCleared;a.shortfall+=r.currentShortfall;a.carryUsed+=r.carryUsed;a.finalPending=r.finalPending;a.carry=r.remainingCarryForward;return a;},{target:0,contributed:0,previousPending:0,pendingCleared:0,shortfall:0,carryUsed:0,finalPending:0,carry:0});if(!rows.length){const tr=document.createElement("tr"),td=document.createElement("td");td.colSpan=10;td.textContent="Monthly tracking starts on the selected contribution start date.";tr.append(td);body.append(tr);}else rows.forEach(r=>{const tr=document.createElement("tr");[monthLabel(r.key),money(r.target),money(r.contributed),money(r.previousPending),money(r.pendingCleared),money(r.currentShortfall),money(r.carryUsed),money(r.finalPending),money(r.remainingCarryForward),r.status].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.append(td);});body.append(tr);});const foot=document.getElementById(person==="Dad"?"dadMonthlyFoot":"meMonthlyFoot");foot.replaceChildren();const tr=document.createElement("tr");tr.className="grand-total-row";["GRAND TOTAL",money(totals.target),money(totals.contributed),money(totals.previousPending),money(totals.pendingCleared),money(totals.shortfall),money(totals.carryUsed),money(totals.finalPending),money(totals.carry),"—"].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.append(td);});foot.append(tr); }
+function renderMonthlyReport() { renderPersonRows("Dad","dadMonthlyBody");renderPersonRows("Suresh","meMonthlyBody"); }
+// function renderPersonRows(person,bodyId) { const body=document.getElementById(bodyId);body.replaceChildren();const rows=buildMonthlyRows(person);const totals=rows.reduce((a,r)=>{a.target+=r.target;a.contributed+=r.contributed;a.previousPending+=r.previousPending;a.pendingCleared+=r.pendingCleared;a.shortfall+=r.currentShortfall;a.carryUsed+=r.carryUsed;a.finalPending=r.finalPending;a.carry=r.remainingCarryForward;return a;},{target:0,contributed:0,previousPending:0,pendingCleared:0,shortfall:0,carryUsed:0,finalPending:0,carry:0});if(!rows.length){const tr=document.createElement("tr"),td=document.createElement("td");td.colSpan=10;td.textContent="Monthly tracking starts on the selected contribution start date.";tr.append(td);body.append(tr);}else rows.forEach(r=>{const tr=document.createElement("tr");[monthLabel(r.key),money(r.target),money(r.contributed),money(r.previousPending),money(r.pendingCleared),money(r.currentShortfall),money(r.carryUsed),money(r.finalPending),money(r.remainingCarryForward),r.status].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.append(td);});body.append(tr);});const foot=document.getElementById(person==="Dad"?"dadMonthlyFoot":"meMonthlyFoot");foot.replaceChildren();const tr=document.createElement("tr");tr.className="grand-total-row";["GRAND TOTAL",money(totals.target),money(totals.contributed),money(totals.previousPending),money(totals.pendingCleared),money(totals.shortfall),money(totals.carryUsed),money(totals.finalPending),money(totals.carry),"—"].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.append(td);});foot.append(tr); }
+function createStatusButton(status) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+
+  const normalized = String(status || "").trim().toLowerCase();
+  let variant = "pending";
+  let label = "Pending";
+
+  if (normalized === "complete" || normalized === "completed") {
+    variant = "completed";
+    label = "Completed";
+  } else if (normalized === "partial") {
+    variant = "partial";
+    label = "Partial";
+  }
+
+  btn.className = `status-pill-btn is-${variant}`;
+  btn.textContent = label;
+
+  btn.addEventListener("click", () => {
+  const info =
+    variant === "completed"
+      ? "This monthly contribution target has been fully cleared."
+      : variant === "partial"
+        ? "Part of this monthly target has been contributed, with balance remaining."
+        : "No contribution has cleared this monthly target yet.";
+  showModal(`Status: ${label}`, info);
+});
+  return btn;
+}
+
+function renderPersonRows(person, bodyId) {
+  const body = document.getElementById(bodyId);
+  body.replaceChildren();
+  const rows = buildMonthlyRows(person);
+  const totals = rows.reduce((a, r) => {
+    a.target += r.target;
+    a.contributed += r.contributed;
+    a.previousPending += r.previousPending;
+    a.pendingCleared += r.pendingCleared;
+    a.shortfall += r.currentShortfall;
+    a.carryUsed += r.carryUsed;
+    a.finalPending = r.finalPending;
+    a.carry = r.remainingCarryForward;
+    return a;
+  }, { target: 0, contributed: 0, previousPending: 0, pendingCleared: 0, shortfall: 0, carryUsed: 0, finalPending: 0, carry: 0 });
+
+  if (!rows.length) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 10;
+    td.textContent = "Monthly tracking starts on the selected contribution start date.";
+    tr.append(td);
+    body.append(tr);
+  } else {
+    rows.forEach(r => {
+      const tr = document.createElement("tr");
+      [
+        monthLabel(r.key),
+        money(r.target),
+        money(r.contributed),
+        money(r.previousPending),
+        money(r.pendingCleared),
+        money(r.currentShortfall),
+        money(r.carryUsed),
+        money(r.finalPending),
+        money(r.remainingCarryForward)
+      ].forEach(v => {
+        const td = document.createElement("td");
+        td.textContent = v;
+        tr.append(td);
+      });
+
+      const statusTd = document.createElement("td");
+      statusTd.append(createStatusButton(r.status));
+      tr.append(statusTd);
+
+      body.append(tr);
+    });
+  }
+
+  const foot = document.getElementById(person === "Dad" ? "dadMonthlyFoot" : "meMonthlyFoot");
+  foot.replaceChildren();
+  const tr = document.createElement("tr");
+  tr.className = "grand-total-row";
+  [
+    "GRAND TOTAL",
+    money(totals.target),
+    money(totals.contributed),
+    money(totals.previousPending),
+    money(totals.pendingCleared),
+    money(totals.shortfall),
+    money(totals.carryUsed),
+    money(totals.finalPending),
+    money(totals.carry),
+    "—"
+  ].forEach(v => {
+    const td = document.createElement("td");
+    td.textContent = v;
+    tr.append(td);
+  });
+  foot.append(tr);
+}
 function renderHouseholdExpenseHistory() {
  const body=document.getElementById("householdExpenseBody");body.replaceChildren();
  const expenses=state.transactions.filter(t=>t.type==="HouseholdExpense").sort((a,b)=>b.date.localeCompare(a.date)||String(b.id).localeCompare(String(a.id)));
@@ -301,7 +404,7 @@ function renderHistory() {
   [formatDate(t.date),t.type,personOrDebt,money(t.amount),t.note||"—"].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.append(td);});
   const actions=document.createElement("td");
   if(t.type==="Contribution"||t.type==="HouseholdExpense"){
-   const edit=document.createElement("button");edit.type="button";edit.className="button secondary table-action";edit.textContent="Edit";edit.addEventListener("click",()=>t.type==="Contribution"?editContribution(t.id):editHouseholdExpense(t.id));
+   const edit=document.createElement("button");edit.type="button";edit.className="button secondary table-action-status";edit.textContent="Edit";edit.addEventListener("click",()=>t.type==="Contribution"?editContribution(t.id):editHouseholdExpense(t.id));
    const del=document.createElement("button");del.type="button";del.className="button danger table-action";del.textContent="Delete";del.addEventListener("click",()=>t.type==="Contribution"?deleteContribution(t.id):deleteHouseholdExpense(t.id));
    actions.append(edit,del);
   } else actions.textContent="—";
