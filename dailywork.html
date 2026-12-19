@@ -196,62 +196,38 @@
 
 
         window.loadDriverDropdown = async function (...dropdownIds) {
-            try {
-                const driverRef = ref(db, DBConstants.TractorDriverDB);
-                const snapshot = await get(driverRef);
+    try {
+        const driverRef = ref(db, DBConstants.TractorDriverDB);
+        const snapshot = await get(driverRef);
 
-                if (!snapshot.exists()) {
-                    return;
-                }
+        if (!snapshot.exists()) return;
 
-                const allDrivers = snapshot.val();
+        const allDrivers = snapshot.val();
 
-                dropdownIds.forEach(dropdownId => {
-                    const dropdown = document.getElementById(dropdownId);
-                    if (!dropdown) return;
+        dropdownIds.forEach(dropdownId => {
+            const dropdown = document.getElementById(dropdownId);
+            if (!dropdown) return;
 
-                    dropdown.innerHTML = `<option value="">Select Driver Name</option>`;
+            dropdown.innerHTML = `<option value="">Select Driver Name</option>`;
 
-                    for (const id in allDrivers) {
-                        const driverName = allDrivers[id].Name;
-                        const option = document.createElement("option");
+            for (const id in allDrivers) {
+                const driverName = allDrivers[id].Name;
 
-                        option.value = driverName;
-                        option.textContent = `${driverName} (${id})`;
-                        option.dataset.fullText = `${driverName} (${id})`;
+                const option = document.createElement("option");
+                option.value = driverName;
+                option.textContent = driverName;
 
-                        dropdown.appendChild(option);
-                    }
-
-                    // Restore Name (ID) when dropdown is opened
-                    function restoreFullNames() {
-                        Array.from(dropdown.options).forEach(option => {
-                            if (option.dataset.fullText) {
-                                option.textContent = option.dataset.fullText;
-                            }
-                        });
-                    }
-
-                    dropdown.addEventListener("pointerdown", restoreFullNames);
-                    dropdown.addEventListener("focus", restoreFullNames);
-
-                    // Show only the name in the selected box
-                    dropdown.addEventListener("change", function () {
-                        const selected = this.options[this.selectedIndex];
-
-                        if (selected.value) {
-                            selected.textContent = selected.value;
-                        }
-                    });
-                });
-
-            } catch (error) {
-                console.error("Error loading drivers:", error);
-                alert("Failed to load driver names");
+                dropdown.appendChild(option);
             }
-        };
+        });
 
-        loadDriverDropdown("dname1", "dname2", "dname3");
+    } catch (error) {
+        console.error("Error loading drivers:", error);
+        alert("Failed to load driver names");
+    }
+};
+
+loadDriverDropdown("dname1", "dname2", "dname3");
 
 
 
