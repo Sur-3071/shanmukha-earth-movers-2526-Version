@@ -297,7 +297,7 @@ function displayUpdatedtripsdata(data, drivername) {
 
         var records = getRecords(data);
         var isParts =
-            String(drivername || "").trim() === "Sai Teja Parts";
+            String(drivername || "").trim().toLowerCase() === "sai teja parts";
 
         var html = '<table border="1px" class="blodfont">';
         var sno = 1;
@@ -406,7 +406,7 @@ function displaytripsdata(data, drivername) {
         var title = document.querySelector(".customer-title");
 
         if (title) {
-            title.textContent = driver+" Garu";
+            title.textContent = driver;
         }
 
         setDisplay("screenshot", "block");
@@ -417,7 +417,7 @@ function displaytripsdata(data, drivername) {
 
         var records = getRecords(data);
         var isParts =
-            String(drivername || "").trim() === "Sai Teja Parts";
+            String(drivername || "").trim().toLowerCase() === "sai teja parts";
 
         var html = '<table border="1px" class="blodfont">';
         var sno = 1;
@@ -585,7 +585,7 @@ function displaybal1(data, n) {
     totaltrips = 0;
     totalamount = 0;
 
-    if (name1.trim() === "Sai Teja Parts") {
+    if (name1.trim().toLowerCase() === "sai teja parts") {
         displaybal3(data);
         return;
     }

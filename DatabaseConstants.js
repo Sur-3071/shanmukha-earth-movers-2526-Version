@@ -12,6 +12,7 @@ const DBConstants = {
     // JcbDriverDB: "JcbDriverData",
     JcbDriverDB: "JcbDriverAccountData",
     TractorTrips: "Tractor_Trips",
+    TractorDriverDB: "Tractor_DriverData",
     TractorAmount: "Tractor_Amount",
     DreamHouseDB: "SwathiDreamHouseData",
     MAINTENANCE: 400,

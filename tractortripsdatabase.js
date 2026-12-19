@@ -96,7 +96,7 @@ document.getElementById('amountdataentry2').addEventListener('click', function (
 
         set(dataRefsetexpenses, {
             Date: d,
-            Name: "Sai Teja Parts"+"==>"+description,
+            Name: "Sai Teja Parts" + "==>" + description,
             Price: partsamount,
             Farming: 0,
             Salary: 0,
@@ -157,7 +157,7 @@ document.getElementById('amountdataentry2').addEventListener('click', function (
 });
 
 export function editPartsData() {
-       
+
 
     showProcessingPopup();
 
@@ -215,32 +215,32 @@ export function editPartsData() {
             set(dataRefset, partsData),
             set(dataRefsetexpenses, expensesData)
         ])
-        .then(() => {
+            .then(() => {
 
-            hideProcessingPopup();
+                hideProcessingPopup();
 
-            getDataBtn.click();
+                getDataBtn.click();
 
-            // Close edit popup
-            closePopup1();
+                // Close edit popup
+                closePopup1();
 
-            // Success popup
-            document.getElementById("paymentSuccessPopup5").style.display = "flex";
+                // Success popup
+                document.getElementById("paymentSuccessPopup5").style.display = "flex";
 
-            setTimeout(() => {
-                document.getElementById("paymentSuccessPopup5").style.display = "none";
-            }, 3000);
+                setTimeout(() => {
+                    document.getElementById("paymentSuccessPopup5").style.display = "none";
+                }, 3000);
 
-        })
-        .catch((error) => {
+            })
+            .catch((error) => {
 
-            hideProcessingPopup();
+                hideProcessingPopup();
 
-            console.error("Error updating document: ", error);
+                console.error("Error updating document: ", error);
 
-            alert("An error occurred. Please try again.");
+                alert("An error occurred. Please try again.");
 
-        });
+            });
 
     }
     else {
@@ -261,16 +261,14 @@ export function editDriverData(e) {
     const d = document.getElementById("editdate").value;
     // alert(d);
     const sytemid = document.getElementById("sno").value;
-    const drivername = document.getElementById("drivername").value;
+    // const drivername = document.getElementById("drivername").value;
+    const driverInput = document.getElementById("editdrivername");
+    const drivername = driverInput.value.trim();
     const customer = document.getElementById("ecname").value;
     const day = document.getElementById("daytype").value;
     const price = document.getElementById("eprice").value;
     const trips = document.getElementById("etrips").value;
-    // const wid = document.getElementById("wid1").value;
 
-
-    // alert(price+" "+trips);
-    // alert(drivername);
     const db1 = DBConstants.TractorTrips;
     const db2 = DBConstants.TractorAmount;
     // alert(d.length+" "+drivername.length+" "+customer.length+" "+price.length+" "+trips.length);
@@ -354,10 +352,76 @@ amountdataentry.addEventListener('click', function (e) {
     }
 });
 
+document.getElementById("savenewdriver").addEventListener("click", async function () {
+
+    const driverId = document.getElementById("wid50").value.trim();
+    const driverName = document.getElementById("drivername").value.trim();
+
+    if (!driverId || !driverName) {
+        alert("Please enter Driver ID and Driver Name");
+        return;
+    }
+
+    try {
+        showProcessingPopup();
+
+        const driverRef = ref(db, DBConstants.TractorDriverDB);
+        const snapshot = await get(driverRef);
+
+        const allDrivers = snapshot.exists() ? snapshot.val() : {};
+
+        // Check duplicate ID and Name
+        for (const id in allDrivers) {
+
+            const existingDriver = allDrivers[id];
+
+            if (id === driverId) {
+                hideProcessingPopup();
+                alert("Driver ID already exists!");
+                return;
+            }
+
+            if (existingDriver.Name?.trim().toLowerCase() === driverName.toLowerCase()) {
+                hideProcessingPopup();
+                document.getElementById("paymentSuccessPopup60").style.display = "flex";
+                setTimeout(() => {
+                    document.getElementById("paymentSuccessPopup60").style.display = "none";
+                }, 3000);
+
+                return;
+            }
+        }
+
+        // Save new driver
+        await set(ref(db, `${DBConstants.TractorDriverDB}/${driverId}`), {
+            Name: driverName.toUpperCase(),
+        });
+        await window.loadDriverDropdown("dname1", "dname2", "dname3");
+        document.getElementById("paymentSuccessPopup50").style.display = "flex";
+
+        setTimeout(() => {
+            document.getElementById("paymentSuccessPopup50").style.display = "none";
+        }, 3000);
+
+        hideProcessingPopup();
+        GetSystemId("wid50");
+        document.getElementById("drivername").value = "";
+
+    } catch (error) {
+        hideProcessingPopup();
+        console.error("Error saving driver:", error);
+        alert("Failed to save driver!");
+    }
+});
+
 getDataBtn.addEventListener('click', async function () {
 
     const drivername = document.getElementById("dname2").value.trim();
-    document.querySelector(".customer-title").textContent = drivername;
+    const customerTitle = document.querySelector(".customer-title");
+
+    customerTitle.textContent = drivername;
+    customerTitle.style.display = 'block';
+    document.getElementById("screnshot1").style.display = "block";
     const db1 = DBConstants.TractorTrips;
     showProcessingPopup();
     if (!drivername || drivername === "select Driver Name") {
@@ -384,7 +448,7 @@ getDataBtn.addEventListener('click', async function () {
             if (allData.hasOwnProperty(uid)) {
                 const record = allData[uid];
 
-                if (record.Driver === drivername) {
+                if (record.Driver.toLowerCase() === drivername.toLowerCase()) {
                     filteredData[uid] = record;
                 }
             }
@@ -410,7 +474,11 @@ getDataBtn.addEventListener('click', async function () {
 updatebtn.addEventListener('click', async function () {
 
     const drivername = document.getElementById("dname2").value.trim();
-    document.querySelector(".customer-title").textContent = drivername;
+    const customerTitle = document.querySelector(".customer-title");
+
+    customerTitle.textContent = drivername;
+    customerTitle.style.display = 'block';
+    document.getElementById("screnshot1").style.display = "block";
     const db1 = DBConstants.TractorTrips;
     showProcessingPopup();
     if (!drivername || drivername === "select Driver Name") {
@@ -436,7 +504,7 @@ updatebtn.addEventListener('click', async function () {
             if (allData.hasOwnProperty(uid)) {
                 const record = allData[uid];
 
-                if (record.Driver === drivername) {
+                if (record.Driver.toLowerCase() === drivername.toLowerCase()) {
                     filteredData[uid] = record;
                 }
             }
@@ -488,7 +556,7 @@ getamount.addEventListener('click', async function () {
                 const record = allData[uid];
 
                 // match by driver
-                if (record.Driver === drivername) {
+                if (record.Driver.toLowerCase() === drivername.toLowerCase()) {
                     filteredData[uid] = record;
                 }
             }
@@ -538,7 +606,7 @@ getbal.addEventListener('click', async function () {
             const tripsData = tripsSnap.val();
 
             for (const uid in tripsData) {
-                if (tripsData[uid].Driver === drivername) {
+                if (tripsData[uid].Driver.toLowerCase() === drivername.toLowerCase()) {
                     filteredTrips[uid] = tripsData[uid];
                 }
             }
@@ -550,7 +618,7 @@ getbal.addEventListener('click', async function () {
             const amountData = amountSnap.val();
 
             for (const uid in amountData) {
-                if (amountData[uid].Driver === drivername) {
+                if (amountData[uid].Driver.toLowerCase() === drivername.toLowerCase()) {
                     filteredAmounts[uid] = amountData[uid];
                 }
             }

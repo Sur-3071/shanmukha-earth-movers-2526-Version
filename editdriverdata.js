@@ -266,7 +266,7 @@ function openPopup12(btn) {
                        id="sno"
                        placeholder="System Id"
                        required
-                       style="width:90%; padding:8px; margin-bottom:14px;" value="${systemid}">
+                       style="width:90%; padding:8px; margin-bottom:14px;" value="${systemid}" readonly>
 
                 <input type="date"
                        id="editdate"
@@ -274,7 +274,7 @@ function openPopup12(btn) {
                        style="width:90%; padding:8px; margin-bottom:14px;" value="${date}">
 
                 <input type="text"
-                       id="drivername"
+                       id="editdrivername"
                        placeholder="Driver Name"
                        required
                        style="width:90%; padding:8px; margin-bottom:14px;" value="${driver}">

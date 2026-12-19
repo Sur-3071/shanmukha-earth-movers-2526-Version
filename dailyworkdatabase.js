@@ -453,6 +453,12 @@ async function changecustomerpaymentstatus(data, name, totalded, wid, dte, villn
             if (activity?.Name.trim().toLowerCase() === name.trim().toLowerCase() && activity?.Payment === "UnPaid") {
                 k = 1;
                 const price = parseInt(activity.OverallPrice);
+                if(price <0)
+                {
+                    price = 0;
+                    totalded = 0;
+                }
+
                 if (totalded >= price) {
                     totalded -= price;
                     var beta = 0;

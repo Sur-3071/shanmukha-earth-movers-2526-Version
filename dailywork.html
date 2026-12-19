@@ -137,8 +137,8 @@
 
                         var totalAmount = 0;
 
-                        const driver = row.Driver;
-                        if (driver === "Sai Teja Parts") {
+                        const driver = row.Driver.toUpperCase();
+                        if (driver.toLowerCase() === "sai teja parts") {
                             totalAmount = Number(row.Amount || 0);
                         }
                         else {
@@ -147,7 +147,6 @@
 
                             totalAmount = price * trips;
                         }
-
                         if (!summary[driver]) {
 
                             summary[driver] = {
@@ -171,8 +170,7 @@
 
                         const row = amountData[id];
 
-                        const driver = row.Driver;
-
+                        const driver = row.Driver.toUpperCase();
                         const amount = Number(row.Amount || 0);
 
                         if (!summary[driver]) {
@@ -195,6 +193,66 @@
                 alert("Error loading summary");
             }
         }
+
+
+        window.loadDriverDropdown = async function (...dropdownIds) {
+            try {
+                const driverRef = ref(db, DBConstants.TractorDriverDB);
+                const snapshot = await get(driverRef);
+
+                if (!snapshot.exists()) {
+                    return;
+                }
+
+                const allDrivers = snapshot.val();
+
+                dropdownIds.forEach(dropdownId => {
+                    const dropdown = document.getElementById(dropdownId);
+                    if (!dropdown) return;
+
+                    dropdown.innerHTML = `<option value="">Select Driver Name</option>`;
+
+                    for (const id in allDrivers) {
+                        const driverName = allDrivers[id].Name;
+                        const option = document.createElement("option");
+
+                        option.value = driverName;
+                        option.textContent = `${driverName} (${id})`;
+                        option.dataset.fullText = `${driverName} (${id})`;
+
+                        dropdown.appendChild(option);
+                    }
+
+                    // Restore Name (ID) when dropdown is opened
+                    function restoreFullNames() {
+                        Array.from(dropdown.options).forEach(option => {
+                            if (option.dataset.fullText) {
+                                option.textContent = option.dataset.fullText;
+                            }
+                        });
+                    }
+
+                    dropdown.addEventListener("pointerdown", restoreFullNames);
+                    dropdown.addEventListener("focus", restoreFullNames);
+
+                    // Show only the name in the selected box
+                    dropdown.addEventListener("change", function () {
+                        const selected = this.options[this.selectedIndex];
+
+                        if (selected.value) {
+                            selected.textContent = selected.value;
+                        }
+                    });
+                });
+
+            } catch (error) {
+                console.error("Error loading drivers:", error);
+                alert("Failed to load driver names");
+            }
+        };
+
+        loadDriverDropdown("dname1", "dname2", "dname3");
+
 
 
         function renderSummary(summary) {
@@ -3093,6 +3151,7 @@
 
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
             <div align="center" id="show">
+                <button type="button" id="b1" onclick="showPage('addnewdriver')">Add Tractor Driver</button>
                 <button type="button" id="b1" onclick="showPage('list1')">Add Data</button>
                 <button type="button" id="b1" onclick="showPage('list4')">Add Parts Data</button>
                 <button type="button" id="b2" onclick="showPage('list2')">Get Driver Data</button>
@@ -3102,6 +3161,29 @@
 
             </div>
             <div id="maindiv">
+
+                <div id="addnewdriver" align="center" style="display: none;">
+                    <h1 align="center">Tractor Driver Registration</h1>
+                    <form id="form">
+                        <table align="center">
+                            <tr>
+                                <td>
+                                    <input type="text" id='wid50' placeholder="Driver Id" readonly>
+                                </td>
+                            </tr>
+                            <tr>
+                                <td>
+                                    <input type="text" id="drivername" placeholder="Enter Driver Name" required>
+                                </td>
+                            </tr>
+                            <tr>
+                                <td>
+                                    <button type="button" value="click" class="sub" id="savenewdriver">Register</button>
+                                </td>
+                            </tr>
+                        </table>
+                    </form>
+                </div>
 
                 <div id="list1" align="center" style="display: none;">
                     <h1 align="center">Trips Data</h1>
@@ -3115,22 +3197,7 @@
                             <tr>
                                 <td>
                                     <select id="dname1" onchange="box1()" required>
-                                        <option hidden>select Driver Name</option>
-                                        <option>Ungarala Srinu</option>
-                                        <option>Chittibabu</option>
-                                        <option>Radhakrishna</option>
-                                        <option>Sai</option>
-                                        <option>punyakestram Rambabu</option>
-                                        <option>punyakestram Chanti</option>
-                                        <option>punyakestram govindu</option>
-                                        <option>punyakestram Abbeshu</option>
-                                        <option>Batch Nagarjuna</option>
-                                        <option>venkanna</option>
-                                        <option>Batchu Raju</option>
-                                        <option>Vuppurolu swamy </option>
-                                        <option>Bindanapu Suri Babu</option>
-                                        <option>Ravuri Suri Babu</option>
-
+                                        <option value="">Select Driver Name</option>
                                     </select>
                                 </td>
                             </tr>
@@ -3183,24 +3250,8 @@
                         <table align="center">
                             <tr>
                                 <td>
-                                    <select id="dname2" onchange="box2()" style="width: 270%;">
-                                        <option hidden>select Driver Name</option>
-                                        <option>Ungarala Srinu</option>
-                                        <option>Chittibabu</option>
-                                        <option>Radhakrishna</option>
-                                        <option>Sai</option>
-                                        <option>punyakestram Rambabu</option>
-                                        <option>punyakestram Chanti</option>
-                                        <option>punyakestram govindu</option>
-                                        <option>punyakestram Abbeshu</option>
-                                        <option>Batch Nagarjuna</option>
-                                        <option>venkanna</option>
-                                        <option>Batchu Raju</option>
-                                        <option>Sai Teja Parts</option>
-                                        <option>Vuppurolu swamy </option>
-                                        <option>Bindanapu Suri Babu</option>
-                                        <option>Ravuri Suri Babu</option>
-
+                                    <select id="dname2" onchange="box2(),hideList2Elements()" class="driver-dropdown">
+                                        <option value="">Select Driver Name</option>
                                     </select>
                                 </td>
                             </tr>
@@ -3234,23 +3285,7 @@
                             <tr>
                                 <td>
                                     <select id="dname3" onchange="box3()">
-                                        <option hidden>select Driver Name</option>
-                                        <option>Ungarala Srinu</option>
-                                        <option>Chittibabu</option>
-                                        <option>Radhakrishna</option>
-                                        <option>Sai</option>
-                                        <option>punyakestram Rambabu</option>
-                                        <option>punyakestram Chanti</option>
-                                        <option>punyakestram govindu</option>
-                                        <option>punyakestram Abbeshu</option>
-                                        <option>Batch Nagarjuna</option>
-                                        <option>venkanna</option>
-                                        <option>Batchu Raju</option>
-                                        <option>Sai Teja Parts</option>
-                                        <option>Vuppurolu swamy </option>
-                                        <option>Bindanapu Suri Babu</option>
-                                        <option>Ravuri Suri Babu</option>
-
+                                        <option value="">Select Driver Name</option>
                                     </select>
                                 </td>
                             </tr>
@@ -3647,6 +3682,30 @@
             <img src="done1.png" alt="Payment Success" class="success-img">
 
             <h2>Changes Updated !!</h2>
+
+        </div>
+
+    </div>
+
+    <div id="paymentSuccessPopup50" class="payment-popup">
+
+        <div class="payment-popup-content">
+
+            <img src="done1.png" alt="Payment Success" class="success-img">
+
+            <h2>Driver Registered !!</h2>
+
+        </div>
+
+    </div>
+
+    <div id="paymentSuccessPopup60" class="payment-popup">
+
+        <div class="payment-popup-content">
+
+            <img src="warning.png" alt="Payment Success" class="success-img">
+
+            <h2>Driver Already Exists !!</h2>
 
         </div>
 
@@ -6004,9 +6063,66 @@ ${nameDateMap[name] ? nameDateMap[name].size : 0}
             return id;
         }
 
+        // function showPage(pageId) {
+
+        //     const pages = ['addnewdriver', 'list1', 'list2', 'list3', 'list4', 'list5', 'summaryDiv'];
+
+        //     // Reset all forms
+        //     document.querySelectorAll("form").forEach(form => {
+        //         form.reset();
+        //     });
+
+        //     // Hide all pages
+        //     pages.forEach(id => {
+        //         const section = document.getElementById(id);
+        //         if (section) {
+        //             section.style.display = 'none';
+        //         }
+        //     });
+
+        //     // Show selected page
+        //     const activePage = document.getElementById(pageId);
+
+        //     if (activePage) {
+        //         activePage.style.display = 'block';
+
+        //         // Generate System ID only for list1 and list3
+        //         if (pageId !== 'list2') {
+
+        //             const lastChar = "wid" + (isNaN(Number(pageId[pageId.length - 1]))
+        //                 ? 5
+        //                 : pageId[pageId.length - 1]) + "0";
+        //             const field = document.getElementById(lastChar);
+
+        //             if (field) {
+        //                 GetSystemId(lastChar);
+        //             }
+        //         }
+        //     }
+
+        //     // Hide dynamic sections when leaving list2
+        //     if (pageId !== 'list2') {
+
+        //         const tripsdata = document.getElementById('tripsdata');
+        //         const amountdata = document.getElementById('amountdata');
+        //         const driverbal = document.getElementById('driverbal');
+        //         const screenshot = document.getElementById('screenshot');
+
+        //         if (tripsdata) tripsdata.style.display = 'none';
+        //         if (amountdata) amountdata.style.display = 'none';
+        //         if (driverbal) driverbal.style.display = 'none';
+        //         if (screenshot) screenshot.style.display = 'none';
+
+        //         document.querySelectorAll('.image-container img').forEach(img => {
+        //             img.style.display = 'none';
+        //         });
+        //     }
+        // }
+
+
         function showPage(pageId) {
 
-            const pages = ['list1', 'list2', 'list3', 'list4', 'list5', 'summaryDiv'];
+            const pages = ['addnewdriver', 'list1', 'list2', 'list3', 'list4', 'list5', 'summaryDiv'];
 
             // Reset all forms
             document.querySelectorAll("form").forEach(form => {
@@ -6027,10 +6143,12 @@ ${nameDateMap[name] ? nameDateMap[name].size : 0}
             if (activePage) {
                 activePage.style.display = 'block';
 
-                // Generate System ID only for list1 and list3
+                // Generate System ID only for other forms
                 if (pageId !== 'list2') {
 
-                    const lastChar = "wid" + pageId[pageId.length - 1] + "0";
+                    const lastChar = "wid" + (isNaN(Number(pageId[pageId.length - 1]))
+                        ? 5
+                        : pageId[pageId.length - 1]) + "0";
 
                     const field = document.getElementById(lastChar);
 
@@ -6053,11 +6171,17 @@ ${nameDateMap[name] ? nameDateMap[name].size : 0}
                 if (driverbal) driverbal.style.display = 'none';
                 if (screenshot) screenshot.style.display = 'none';
 
+                // Hide customer title
+                document.querySelectorAll('.customer-title').forEach(element => {
+                    element.style.display = 'none';
+                });
+
                 document.querySelectorAll('.image-container img').forEach(img => {
                     img.style.display = 'none';
                 });
             }
         }
+
 
         function captureDiv() {
             const element = document.getElementById("final bill");
@@ -7055,6 +7179,19 @@ ${nameDateMap[name] ? nameDateMap[name].size : 0}
             chip.dataset.tooltipAdded = "true";
 
         });
+
+        function hideList2Elements() {
+
+            document.querySelectorAll('.customer-title').forEach(element => {
+                element.style.display = 'none';
+            });
+
+            const screenshot = document.getElementById('screnshot1');
+
+            if (screenshot) {
+                screenshot.style.display = 'none';
+            }
+        }
 
     </script>
 
