@@ -3,8 +3,8 @@ import { db, ref, get, set } from "./firebase.js";
 // ============================================================
 // SECURITY CONFIGURATION (Change these static PINs as needed)
 // ============================================================
-const WEBSITE_PIN = "1234"; // PIN to open the website (3 wrong attempts -> 1 hr lock)
-const ADMIN_PIN = "9999";   // PIN for DATA CONTROLS (1 wrong attempt -> immediate logout + 1 hr lock)
+const WEBSITE_PIN = "3071"; // PIN to open the website (3 wrong attempts -> 1 hr lock)
+const ADMIN_PIN = "1243";   // PIN for DATA CONTROLS (1 wrong attempt -> immediate logout + 1 hr lock)
 const SESSION_DURATION_MS = 5 * 60 * 1000;   // 5 minutes
 const LOCKOUT_DURATION_MS = 60 * 60 * 1000;  // 1 hour
 const MAX_WEBSITE_ATTEMPTS = 3;
