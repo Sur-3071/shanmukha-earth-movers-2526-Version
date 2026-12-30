@@ -1,12 +1,26 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Family Debt Clearance Tracker</title><link rel="stylesheet" href="style.css">
+  <title>Family Debt Clearance Tracker</title>
+  <link rel="stylesheet" href="style.css">
 </head>
-<body>
-<header class="site-header"><div class="container header-row"><div><p class="eyebrow">FAMILY FINANCE</p><h1>Debt Clearance Tracker</h1><p>Track debts, daily-prorated interest, contributions and repayments in one place.</p></div><button class="button theme-toggle" id="themeToggle" type="button" aria-label="Switch color theme">🌙 Dark mode</button></div></header>
+<body class="is-locked">
+<header class="site-header">
+  <div class="container header-row">
+    <div>
+      <p class="eyebrow">SURESH FAMILY FINANCE WEB APP</p>
+      <h1>Debt Clearance Tracker</h1>
+      <p>Track debts, daily-prorated interest, contributions and repayments in one place.</p>
+    </div>
+    <div class="header-actions">
+      <span class="session-pill hidden" id="sessionTimerPill" title="Remaining login session time">Session: 05:00</span>
+      <button class="button secondary hidden" id="logoutBtn" type="button">Lock</button>
+      <button class="button theme-toggle" id="themeToggle" type="button" aria-label="Switch color theme">🌙 Dark mode</button>
+    </div>
+  </div>
+</header>
 <main class="container">
   <nav class="action-nav" aria-label="Main actions">
     <button class="nav-button active" data-view="dashboardView">Debt Dashboard</button><button class="nav-button" data-view="createDebtView">Create Debt</button><button class="nav-button" data-view="contributionView">Add Contribution</button><button class="nav-button" data-view="householdExpenseView">Household Expenses</button><button class="nav-button" data-view="clearDebtView">Clear Debt</button><button class="nav-button" data-view="reportsView">Reports</button>
@@ -36,7 +50,7 @@
   <section class="panel view hidden" id="clearDebtView"><div class="section-heading"><div><p class="eyebrow">PAY FROM CONTRIBUTIONS ONLY</p><h2>Clear a debt</h2></div></div><div class="notice">A payment cannot exceed available contribution cash or the selected debt's total outstanding amount. Payments are applied to accrued interest first, then principal.</div><div class="available-box"><span>Available cash balance</span><strong id="paymentAvailable">₹0.00</strong></div>
     <form id="paymentForm" class="form-grid"><div class="field full-width"><label for="paymentDebt">Select debt</label><select id="paymentDebt" required></select></div><div class="field"><label for="paymentAmount">Payment amount (₹)</label><input id="paymentAmount" type="number" min="0.01" step="0.01" required placeholder="Enter amount"></div><div class="field"><label for="paymentDate">Payment date</label><input id="paymentDate" type="date" required></div><div class="field full-width"><label for="paymentNote">Purpose / note (optional)</label><input id="paymentNote" maxlength="120" placeholder="Loan repayment"></div><button class="button primary full-width" id="paymentSubmitButton" type="submit">Confirm Debt Payment</button><button class="button secondary full-width hidden" id="cancelPaymentEdit" type="button">Cancel edit</button></form>
   </section>
-  <section class="view" id="dashboardView"><div class="section-heading"><div><p class="eyebrow">YOUR DEBTS</p><h2>Debt dashboard</h2></div><button class="button secondary" id="dashboardCreateBtn" type="button">+ Create Debt</button></div><div id="debtGrid" class="debt-grid"></div><p id="emptyDebts" class="empty-state hidden">No debts added yet. Select Create Debt to add your first debt.</p></section>
+  <section class="view" id="dashboardView"><div class="section-heading"><div><p class="eyebrow">YOUR DEBTS</p><h2>Debt dashboard</h2></div></div><div id="debtGrid" class="debt-grid"></div><p id="emptyDebts" class="empty-state hidden">No debts added yet. Select Create Debt to add your first debt.</p></section>
   <section class="view hidden" id="reportsView">
     <section class="report-overview">
       <div class="report-overview-heading"><div><p class="eyebrow">FINANCIAL SNAPSHOT</p><h2>Overall Report</h2><p>Interest is calculated daily: principal × entered rate (%) ÷ 100 ÷ 30 × elapsed days. Active debts accrue through today; cleared debts accrue through their closing date.</p></div><span class="as-of-pill" id="reportAsOf">As of today</span></div>
@@ -56,13 +70,75 @@
       <div class="person-report"><h3>My monthly contributions</h3><div class="table-wrap"><table><thead><tr><th>Month</th><th>Target</th><th>Contributed</th><th>Previous Pending</th><th>Previous Pending Cleared</th><th>Current Shortfall</th><th>Carry-forward Used</th><th>Final Pending</th><th>Remaining Carry-forward</th><th>Status</th></tr></thead><tbody id="meMonthlyBody"></tbody><tfoot id="meMonthlyFoot"></tfoot></table></div></div>
     </section>
     <section class="panel"><div class="section-heading"><div><p class="eyebrow">HOUSEHOLD SPENDING RECORD</p><h2>Household Expenses</h2><p class="helper">All household expenses deducted from the available contribution balance. You can edit or delete each entry.</p></div></div><div class="table-wrap"><table><thead><tr><th>Expense Date</th><th>Description</th><th>Amount Used</th><th>Actions</th></tr></thead><tbody id="householdExpenseBody"></tbody><tfoot id="householdExpenseFoot"></tfoot></table></div></section>
-    <section class="panel"><div class="section-heading"><div><p class="eyebrow">AUDIT TRAIL</p><h2>Transaction history</h2><p class="helper">All recorded transactions are shown, including future-dated entries. Grand totals include every recorded contribution and payment.</p></div></div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Person / debt</th><th>Amount</th><th>Details</th><th>Actions</th></tr></thead><tbody id="historyBody"></tbody><tfoot id="historyFoot"></tfoot></table></div></section>
-    <section class="panel"><div class="section-heading"><div><p class="eyebrow">DATA CONTROLS</p><h2>Manage tracker records</h2><p class="helper">These actions permanently remove records from Firebase. Review the confirmation message before proceeding.</p></div></div><div class="data-management-actions"><button class="button danger" id="resetDebtsBtn" type="button">Reset all created debts</button><button class="button danger" id="resetContributionsBtn" type="button">Reset all contribution history</button><button class="button danger" id="resetPaymentsBtn" type="button">Reset debt cleared history</button></div></section>
+    <section class="panel"><div class="section-heading"><div><p class="eyebrow">AUDIT TRAIL</p><h2>Transaction history</h2><p class="helper">All recorded transactions are shown, including future-dated entries. Grand totals include every recorded contribution and payment.</p></div></div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Person / Debt</th><th>Contribution</th><th>Debt Clearance</th><th>Household Expenses</th><th>Details</th><th>Actions</th></tr></thead><tbody id="historyBody"></tbody><tfoot id="historyFoot"></tfoot></table></div></section>
+
+    <!-- Protected Collapsible DATA CONTROLS Section -->
+    <section class="panel" id="dataControlsPanel">
+      <button type="button" class="data-controls-toggle" id="dataControlsToggle" aria-expanded="false" aria-controls="dataControlsBody">
+        <div>
+          <p class="eyebrow">DATA CONTROLS</p>
+          <h2>Manage tracker records</h2>
+        </div>
+        <div class="data-controls-toggle-meta">
+          <span class="lock-badge" id="dataControlsLockBadge">🔒 Locked</span>
+          <span class="toggle-arrow" aria-hidden="true">▾</span>
+        </div>
+      </button>
+      <div class="data-controls-body hidden" id="dataControlsBody">
+        <p class="helper">These actions permanently remove records from Firebase. Review the confirmation message before proceeding.</p>
+        <div class="data-management-actions">
+          <button class="button danger" id="resetDebtsBtn" type="button">Reset all created debts</button>
+          <button class="button danger" id="resetContributionsBtn" type="button">Reset all contribution history</button>
+          <button class="button danger" id="resetPaymentsBtn" type="button">Reset debt cleared history</button>
+        </div>
+      </div>
+    </section>
   </section>
 </main>
 <div class="storage-status" id="storageStatus" role="status">Connecting to Firebase Realtime Database…</div>
 <footer>Family Debt Clearance Tracker · Firebase Realtime Database</footer>
+
+<!-- Processing Overlay -->
 <div class="processing-backdrop hidden" id="processingBackdrop" role="status" aria-live="polite" aria-atomic="true"><div class="processing-dialog"><div class="processing-spinner" id="processingSpinner"></div><div class="processing-success-icon hidden" id="processingSuccessIcon">✓</div><h2 id="processingTitle">Processing transaction</h2><p id="processingMessage">Please wait while we securely save your changes.</p><div class="processing-progress"><span id="processingProgressBar"></span></div></div></div>
+
+<!-- Standard Modal -->
 <div class="modal-backdrop hidden" id="modalBackdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="modal"><h2 id="modalTitle">Notice</h2><p id="modalMessage"></p><div class="modal-actions"><button class="button secondary hidden" id="modalCancel" type="button">Cancel</button><button class="button primary" id="modalOK" type="button">OK</button></div></div></div>
+
+<!-- Shared OTP-Style PIN Modal (Website Login & Admin Data Controls) -->
+<div class="pin-backdrop hidden" id="pinBackdrop" role="dialog" aria-modal="true" aria-labelledby="pinTitle">
+  <div class="pin-dialog">
+    <div class="pin-icon" id="pinIcon">🔐</div>
+    <p class="eyebrow" id="pinEyebrow">DEBT CLEARANCE TRACKER</p>
+    <h2 id="pinTitle">Access Required</h2>
+    <p class="pin-subtitle" id="pinSubtitle">Enter your 4-digit Website PIN to unlock the tracker for 5 minutes.</p>
+    <form id="pinForm" autocomplete="off">
+      <div class="otp-inputs" id="otpInputs">
+        <input class="otp-digit" type="password" inputmode="numeric" maxlength="1" aria-label="PIN digit 1" required>
+        <input class="otp-digit" type="password" inputmode="numeric" maxlength="1" aria-label="PIN digit 2" required>
+        <input class="otp-digit" type="password" inputmode="numeric" maxlength="1" aria-label="PIN digit 3" required>
+        <input class="otp-digit" type="password" inputmode="numeric" maxlength="1" aria-label="PIN digit 4" required>
+      </div>
+      <p class="pin-error" id="pinError" role="alert"></p>
+      <div class="pin-actions">
+        <button class="button secondary hidden" id="pinCancelBtn" type="button">Cancel</button>
+        <button class="button primary" id="pinSubmitBtn" type="submit">Unlock</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 1-Hour Security Lockout Popup -->
+<div class="pin-backdrop hidden" id="lockoutBackdrop" role="alertdialog" aria-modal="true" aria-labelledby="lockoutTitle">
+  <div class="pin-dialog">
+    <div class="pin-icon is-locked">⛔</div>
+    <p class="eyebrow">ACCESS LOCKED</p>
+    <h2 id="lockoutTitle">Access Denied</h2>
+    <p class="pin-subtitle" id="lockoutMessage">Your website access has been temporarily locked for security reasons.</p>
+    <div class="lockout-timer" id="lockoutCountdown">59:59</div>
+    <p class="lockout-note">Please wait until the timer ends to try again. Refreshing the page will not bypass this lock.</p>
+  </div>
+</div>
+
 <script type="module" src="script.js"></script>
-</body></html>
+</body>
+</html>

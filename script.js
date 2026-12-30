@@ -1,5 +1,25 @@
 import { db, ref, get, set } from "./firebase.js";
 
+// ============================================================
+// SECURITY CONFIGURATION (Change these static PINs as needed)
+// ============================================================
+const WEBSITE_PIN = "1234"; // PIN to open the website (3 wrong attempts -> 1 hr lock)
+const ADMIN_PIN = "9999";   // PIN for DATA CONTROLS (1 wrong attempt -> immediate logout + 1 hr lock)
+const SESSION_DURATION_MS = 5 * 60 * 1000;   // 5 minutes
+const LOCKOUT_DURATION_MS = 60 * 60 * 1000;  // 1 hour
+const MAX_WEBSITE_ATTEMPTS = 3;
+
+const SEC_KEYS = {
+  sessionExpiry: "debtTracker.security.sessionExpiry",
+  failedAttempts: "debtTracker.security.failedWebsiteAttempts",
+  lockUntil: "debtTracker.security.lockUntil",
+  lockReason: "debtTracker.security.lockReason"
+};
+
+let activePinMode = "website"; // "website" | "admin"
+let isDataControlsUnlocked = false;
+let securityTimerInterval = null;
+
 const STORAGE_KEY = "debtClearanceTracker.v4";
 const DEFAULT_CYCLE_START = "2026-12-15";
 const TARGETS = { Dad: 45000, Suresh: 35000 };
@@ -10,6 +30,9 @@ let modalAction = null;
 let editingDebtId = null;
 let editingContributionId = null;
 let editingHouseholdExpenseId = null;
+let editingPaymentId = null;
+let paymentSubmitOriginalText = null;
+let paymentCancelButton = null;
 
 function uid() { return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`; }
 function todayISO() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; }
@@ -19,8 +42,6 @@ function daysBetween(startISO, endISO) { const a=localDate(startISO), b=localDat
 function money(value) { return new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR",minimumFractionDigits:2,maximumFractionDigits:2}).format(Math.max(0, Number(value)||0)); }
 function formatDate(iso) { const d=localDate(iso); return d ? d.toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"}) : "—"; }
 function monthKey(iso) { return iso.slice(0,7); }
-// Contribution periods run from the configured start date to the day before
-// the same day in the next month. Dates before the first start are not counted.
 function getCycleStart() { return state.contributionStartDate || DEFAULT_CYCLE_START; }
 function addMonthsFromISO(iso, count) {
  const [y,m,d]=iso.split("-").map(Number); const first=new Date(y,m-1+count,1);
@@ -99,21 +120,15 @@ document.getElementById("modalCancel").addEventListener("click",closeModal);
 
 function setView(viewId) { document.querySelectorAll(".view").forEach(v=>v.classList.add("hidden")); document.getElementById(viewId).classList.remove("hidden"); document.querySelectorAll(".nav-button").forEach(b=>b.classList.toggle("active",b.dataset.view===viewId)); renderAll(); }
 document.querySelectorAll(".nav-button").forEach(b=>b.addEventListener("click",()=>setView(b.dataset.view)));
-document.getElementById("dashboardCreateBtn").addEventListener("click",()=>setView("createDebtView"));
 
 function getTotals() {
   const today=todayISO();
-  // Financial snapshot uses all recorded transactions, including future-dated
-  // contributions, so the displayed balance matches the full contribution report.
-  // This is a recorded/projected balance, not cash physically available today.
   const contributions=state.transactions.filter(t=>t.type==="Contribution").reduce((s,t)=>s+(Number(t.amount)||0),0);
   const payments=state.transactions.filter(t=>t.type==="Payment").reduce((s,t)=>s+(Number(t.amount)||0),0);
   const householdExpenses=state.transactions.filter(t=>t.type==="HouseholdExpense").reduce((s,t)=>s+(Number(t.amount)||0),0);
   const outstanding=state.debts.reduce((s,d)=>s+debtSnapshot(d,today).total,0);
   return {contributions,payments,householdExpenses,balance:contributions-payments-householdExpenses,outstanding};
 }
-// Monthly interest is charged only after each completed anniversary period.
-// Remaining days in an incomplete month do not accrue partial interest.
 function addMonthsToDate(date, months=1) {
   const target = new Date(date.getFullYear(), date.getMonth() + months, 1);
   const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
@@ -122,9 +137,6 @@ function addMonthsToDate(date, months=1) {
 function wholeDaysBetweenDates(a, b) {
   return Math.max(0, Math.floor((Date.UTC(b.getFullYear(), b.getMonth(), b.getDate()) - Date.UTC(a.getFullYear(), a.getMonth(), a.getDate())) / 86400000));
 }
-// Daily-prorated interest for every debt. The entered rate is the percentage
-// charged over a 30-day period; elapsed days are prorated against that period.
-// Interest is accrued on the outstanding principal between transactions.
 function accrueDebtInterest(principal, debt, startISO, endISO) {
   if (!startISO || !endISO || startISO >= endISO || principal <= 0) return 0;
   const rate = Number(debt.rate) || 0;
@@ -143,12 +155,14 @@ function monthDayDuration(startISO, endISO) {
   const remainingDays = wholeDaysBetweenDates(cursor, end);
   return { months, remainingDays, label: `${months} ${months === 1 ? "month" : "months"}, ${remainingDays} ${remainingDays === 1 ? "day" : "days"}` };
 }
-function debtSnapshot(debt, asOf=todayISO()) {
+function debtSnapshot(debt, asOf=todayISO(), excludePaymentId=null) {
   const start=debt.startDate||todayISO();
   const rate=Number(debt.rate)||0;
   if (start>asOf) return {principal:debt.original,interest:0,dailyInterest:(Number(debt.original)||0)*rate/100/30,total:debt.original,days:0,duration:"0 months, 0 days"};
   let principal=Math.max(0,Number(debt.original)||0), interest=0, cursor=start;
-  const payments=state.transactions.filter(t=>t.type==="Payment"&&String(t.debtId)===String(debt.id)&&t.date>=start&&t.date<=asOf).sort((a,b)=>a.date.localeCompare(b.date)||String(a.id).localeCompare(String(b.id)));
+  const payments = state.transactions
+    .filter(t => t.type === "Payment" && String(t.debtId) === String(debt.id) && (excludePaymentId === null || String(t.id) !== String(excludePaymentId)) && t.date >= start && t.date <= asOf)
+    .sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
   for(const tx of payments) {
     interest += accrueDebtInterest(principal,debt,cursor,tx.date);
     let payment=tx.amount;
@@ -181,24 +195,13 @@ function debtLifecycle(debt, asOf=todayISO()) {
 }
 function renderReportOverview() {
   const today=todayISO(), totals=getTotals();
-  // Snapshot total mirrors the full monthly contribution report, including
-  // future-dated contributions already recorded. Cash balance deliberately
-  // remains based only on contributions whose dates have arrived.
-  const allRecordedContributions=state.transactions
-    .filter(t=>t.type==="Contribution")
-    .reduce((sum,t)=>sum+(Number(t.amount)||0),0);
-  let totalInterest=0, interestPaid=0, interestRemaining=0;
-  let totalDebt=0, principalCleared=0, principalRemaining=0;
+  const allRecordedContributions=state.transactions.filter(t=>t.type==="Contribution").reduce((sum,t)=>sum+(Number(t.amount)||0),0);
+  let totalInterest=0, interestPaid=0, interestRemaining=0, totalDebt=0, principalCleared=0, principalRemaining=0;
   state.debts.forEach(d=>{
     const life=debtLifecycle(d,today);
-    totalDebt+=Number(d.original)||0;
-    principalCleared+=life.principalPaid;
-    principalRemaining+=life.principal;
-    totalInterest+=life.interestAccrued;
-    interestPaid+=life.interestPaid;
-    interestRemaining+=life.interestDue;
+    totalDebt+=Number(d.original)||0; principalCleared+=life.principalPaid; principalRemaining+=life.principal;
+    totalInterest+=life.interestAccrued; interestPaid+=life.interestPaid; interestRemaining+=life.interestDue;
   });
-  // Keep the payment headline as the total of all recorded payments, including future-dated entries.
   const totalCleared=state.transactions.filter(t=>t.type==="Payment").reduce((sum,t)=>sum+(Number(t.amount)||0),0);
   document.getElementById("reportContributions").textContent=money(allRecordedContributions);
   document.getElementById("reportTotalDebt").textContent=money(totalDebt);
@@ -210,17 +213,28 @@ function renderReportOverview() {
   document.getElementById("reportCleared").textContent=money(totalCleared);
   document.getElementById("reportBalance").textContent=money(totals.balance);
   document.getElementById("reportHouseholdExpenses").textContent=money(totals.householdExpenses);
-  // document.getElementById("reportHouseholdRemaining").textContent=money(totals.balance);
   document.getElementById("reportAsOf").textContent=`Calculated as of ${formatDate(today)}`;
 }
 function renderAll() { renderReportOverview();renderDebtSelect();renderDebtCards();renderDebtReport();renderDebtPaymentHistory();renderMonthlyReport();renderHouseholdExpenseHistory();renderHistory();document.getElementById("paymentAvailable").textContent=money(getTotals().balance);document.getElementById("householdAvailable").textContent=money(getTotals().balance); }
-function renderDebtSelect() { const select=document.getElementById("paymentDebt"), prev=select.value;select.replaceChildren();state.debts.forEach(d=>{const snap=debtSnapshot(d,todayISO()),o=document.createElement("option");o.value=d.id;o.textContent=`${d.name} — ${money(snap.total)} outstanding`;o.disabled=snap.total<=0;select.appendChild(o);});if([...select.options].some(o=>o.value===prev&&!o.disabled))select.value=prev;updatePaymentLimit(); }
-function updatePaymentLimit() { const d=state.debts.find(x=>String(x.id)===document.getElementById("paymentDebt").value),input=document.getElementById("paymentAmount");
- // Do not set a native max: it prevents the submit handler from running, so the
- // user would not see our insufficient-balance popup. Validate in the submit handler.
- input.removeAttribute("max");
- if(!d)return;
- }
+function renderDebtSelect() {
+  const select = document.getElementById("paymentDebt");
+  const previousValue = select.value;
+  const editingPayment = editingPaymentId ? state.transactions.find(t => String(t.id) === String(editingPaymentId) && t.type === "Payment") : null;
+  select.replaceChildren();
+  state.debts.forEach(debt => {
+    const snapshot = debtSnapshot(debt, todayISO(), editingPaymentId);
+    const option = document.createElement("option");
+    option.value = debt.id;
+    option.textContent = `${debt.name} — ${money(snapshot.total)} outstanding`;
+    option.disabled = snapshot.total <= 0 && String(debt.id) !== String(editingPayment?.debtId || "");
+    select.appendChild(option);
+  });
+  const previousOption = [...select.options].find(option => option.value === previousValue && !option.disabled);
+  if (previousOption) select.value = previousValue;
+  else if (editingPayment) select.value = String(editingPayment.debtId);
+  updatePaymentLimit();
+}
+function updatePaymentLimit() { document.getElementById("paymentAmount").removeAttribute("max"); }
 document.getElementById("paymentDebt").addEventListener("change",updatePaymentLimit);
 
 function renderDebtCards() {
@@ -237,27 +251,48 @@ function renderDebtReport() {
  if(!state.debts.length){const tr=document.createElement("tr"),td=document.createElement("td");td.colSpan=9;td.textContent="No debts added yet.";tr.append(td);body.append(tr);return;}
  state.debts.forEach(d=>{const s=debtSnapshot(d,todayISO()),tr=document.createElement("tr");[d.name,d.purpose||"—",money(s.principal),money(s.interest),money(s.dailyInterest),formatDate(d.startDate),String(s.days),s.duration,money(s.total)].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.append(td);});body.append(tr);});
 }
-
-function renderDebtPaymentHistory() {
- const body=document.getElementById("debtPaymentBody"),foot=document.getElementById("debtPaymentFoot");
- body.replaceChildren();foot.replaceChildren();
- const payments=state.transactions.filter(t=>t.type==="Payment").sort((a,b)=>b.date.localeCompare(a.date)||String(b.id).localeCompare(String(a.id)));
- let total=0;
- if(!payments.length){const tr=document.createElement("tr"),td=document.createElement("td");td.colSpan=4;td.textContent="No debt payments recorded yet.";tr.append(td);body.append(tr);}
- payments.forEach(tx=>{
-  const debt=state.debts.find(d=>String(d.id)===String(tx.debtId));
-  const amount=Number(tx.amount)||0;total+=amount;
-  const outstanding=debt?debtSnapshot(debt,tx.date).total:null;
-  const status=outstanding===null?"Debt unavailable":outstanding<=0.005?"Fully cleared":"Partially paid";
-  const tr=document.createElement("tr");
-  [formatDate(tx.date),debt?.name||"Deleted debt",money(amount),status].forEach(value=>{const td=document.createElement("td");td.textContent=value;tr.append(td);});
-  body.append(tr);
- });
- const tr=document.createElement("tr");tr.className="grand-total-row";
- ["GRAND TOTAL","All debt payments",money(total),`${payments.length} payment${payments.length===1?"":"s"}`].forEach(value=>{const td=document.createElement("td");td.textContent=value;tr.append(td);});
- foot.append(tr);
+function debtOutstandingBeforePayment(debt, paymentTx) {
+  const start = debt.startDate || todayISO();
+  if (start > paymentTx.date) return Math.max(0, Number(debt.original) || 0);
+  let principal = Math.max(0, Number(debt.original) || 0), interest = 0, cursor = start;
+  const earlierPayments = state.transactions
+    .filter(tx => tx.type === "Payment" && String(tx.debtId) === String(debt.id) && tx.date >= start && (tx.date < paymentTx.date || (tx.date === paymentTx.date && String(tx.id).localeCompare(String(paymentTx.id)) < 0)))
+    .sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
+  for (const tx of earlierPayments) {
+    interest += accrueDebtInterest(principal, debt, cursor, tx.date);
+    let payment = Number(tx.amount) || 0;
+    const interestPaid = Math.min(interest, payment);
+    interest -= interestPaid; payment -= interestPaid;
+    principal = Math.max(0, principal - payment); cursor = tx.date;
+  }
+  interest += accrueDebtInterest(principal, debt, cursor, paymentTx.date);
+  return Math.round((principal + interest) * 100) / 100;
 }
-
+function renderDebtPaymentHistory() {
+  const body = document.getElementById("debtPaymentBody"), foot = document.getElementById("debtPaymentFoot");
+  body.replaceChildren(); foot.replaceChildren();
+  const payments = state.transactions.filter(tx => tx.type === "Payment").sort((a, b) => b.date.localeCompare(a.date) || String(b.id).localeCompare(String(a.id)));
+  let total = 0;
+  if (!payments.length) {
+    const tr = document.createElement("tr"), td = document.createElement("td");
+    td.colSpan = 5; td.textContent = "No debt payments recorded yet."; tr.append(td); body.append(tr);
+  }
+  payments.forEach(tx => {
+    const debt = state.debts.find(item => String(item.id) === String(tx.debtId));
+    const amount = Number(tx.amount) || 0; total += amount;
+    const outstandingBefore = debt ? debtOutstandingBeforePayment(debt, tx) : null;
+    const status = outstandingBefore === null ? "Debt unavailable" : amount + 0.005 >= outstandingBefore ? "Fully cleared by this payment" : "Partially cleared by this payment";
+    const tr = document.createElement("tr");
+    [formatDate(tx.date), debt?.name || "Deleted debt", money(amount), status].forEach(value => { const td = document.createElement("td"); td.textContent = value; tr.append(td); });
+    const actions = document.createElement("td");
+    const edit = document.createElement("button"); edit.type = "button"; edit.className = "button secondary table-action"; edit.textContent = "Edit"; edit.addEventListener("click", () => editPayment(tx.id));
+    const del = document.createElement("button"); del.type = "button"; del.className = "button danger table-action"; del.textContent = "Delete"; del.addEventListener("click", () => deletePayment(tx.id));
+    actions.append(edit, del); tr.append(actions); body.append(tr);
+  });
+  const totalRow = document.createElement("tr"); totalRow.className = "grand-total-row";
+  ["GRAND TOTAL", "All debt payments", money(total), `${payments.length} payment${payments.length === 1 ? "" : "s"}`, "—"].forEach(value => { const td = document.createElement("td"); td.textContent = value; totalRow.append(td); });
+  foot.append(totalRow);
+}
 function createMonthKeys() {
  const today=todayISO(), anchor=getCycleStart(); if(today<anchor) return [];
  const keys=[]; let n=0; while(true) { const start=addMonthsFromISO(anchor,n); if(start>today) break; keys.push(start.slice(0,7)); n++; if(n>2400) break; } return keys;
@@ -268,108 +303,35 @@ function buildMonthlyRows(person) {
  keys.forEach(key=>{const contributed=contributions[key]||0,target=TARGETS[person],previousPending=pending,carryIn=carry,available=contributed+carryIn;const pendingCleared=Math.min(previousPending,available);const afterArrears=Math.max(0,available-pendingCleared);const currentCovered=Math.min(target,afterArrears);const currentShortfall=Math.max(0,target-currentCovered);pending=Math.max(0,previousPending-pendingCleared)+currentShortfall;carry=Math.max(0,afterArrears-target);const carryUsed=Math.min(carryIn,Math.max(0,target-Math.max(0,contributed-(previousPending-pendingCleared))));rows.push({key,person,target,contributed,previousPending,pendingCleared,currentShortfall,carryUsed,finalPending:pending,remainingCarryForward:carry,status:pending<=0?"Complete":contributed>0?"Partial":"Pending"});});return rows;
 }
 function renderMonthlyReport() { renderPersonRows("Dad","dadMonthlyBody");renderPersonRows("Suresh","meMonthlyBody"); }
-// function renderPersonRows(person,bodyId) { const body=document.getElementById(bodyId);body.replaceChildren();const rows=buildMonthlyRows(person);const totals=rows.reduce((a,r)=>{a.target+=r.target;a.contributed+=r.contributed;a.previousPending+=r.previousPending;a.pendingCleared+=r.pendingCleared;a.shortfall+=r.currentShortfall;a.carryUsed+=r.carryUsed;a.finalPending=r.finalPending;a.carry=r.remainingCarryForward;return a;},{target:0,contributed:0,previousPending:0,pendingCleared:0,shortfall:0,carryUsed:0,finalPending:0,carry:0});if(!rows.length){const tr=document.createElement("tr"),td=document.createElement("td");td.colSpan=10;td.textContent="Monthly tracking starts on the selected contribution start date.";tr.append(td);body.append(tr);}else rows.forEach(r=>{const tr=document.createElement("tr");[monthLabel(r.key),money(r.target),money(r.contributed),money(r.previousPending),money(r.pendingCleared),money(r.currentShortfall),money(r.carryUsed),money(r.finalPending),money(r.remainingCarryForward),r.status].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.append(td);});body.append(tr);});const foot=document.getElementById(person==="Dad"?"dadMonthlyFoot":"meMonthlyFoot");foot.replaceChildren();const tr=document.createElement("tr");tr.className="grand-total-row";["GRAND TOTAL",money(totals.target),money(totals.contributed),money(totals.previousPending),money(totals.pendingCleared),money(totals.shortfall),money(totals.carryUsed),money(totals.finalPending),money(totals.carry),"—"].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.append(td);});foot.append(tr); }
 function createStatusButton(status) {
-  const btn = document.createElement("button");
-  btn.type = "button";
-
+  const btn = document.createElement("button"); btn.type = "button";
   const normalized = String(status || "").trim().toLowerCase();
-  let variant = "pending";
-  let label = "Pending";
-
-  if (normalized === "complete" || normalized === "completed") {
-    variant = "completed";
-    label = "Completed";
-  } else if (normalized === "partial") {
-    variant = "partial";
-    label = "Partial";
-  }
-
-  btn.className = `status-pill-btn is-${variant}`;
-  btn.textContent = label;
-
+  let variant = "pending", label = "Pending";
+  if (normalized === "complete" || normalized === "completed") { variant = "completed"; label = "Completed"; }
+  else if (normalized === "partial") { variant = "partial"; label = "Partial"; }
+  btn.className = `status-pill-btn is-${variant}`; btn.textContent = label;
   btn.addEventListener("click", () => {
-  const info =
-    variant === "completed"
-      ? "This monthly contribution target has been fully cleared."
-      : variant === "partial"
-        ? "Part of this monthly target has been contributed, with balance remaining."
-        : "No contribution has cleared this monthly target yet.";
-  showModal(`Status: ${label}`, info);
-});
+    const info = variant === "completed" ? "This monthly contribution target has been fully cleared." : variant === "partial" ? "Part of this monthly target has been contributed, with balance remaining." : "No contribution has cleared this monthly target yet.";
+    showModal(`Status: ${label}`, info);
+  });
   return btn;
 }
-
 function renderPersonRows(person, bodyId) {
-  const body = document.getElementById(bodyId);
-  body.replaceChildren();
+  const body = document.getElementById(bodyId); body.replaceChildren();
   const rows = buildMonthlyRows(person);
-  const totals = rows.reduce((a, r) => {
-    a.target += r.target;
-    a.contributed += r.contributed;
-    a.previousPending += r.previousPending;
-    a.pendingCleared += r.pendingCleared;
-    a.shortfall += r.currentShortfall;
-    a.carryUsed += r.carryUsed;
-    a.finalPending = r.finalPending;
-    a.carry = r.remainingCarryForward;
-    return a;
-  }, { target: 0, contributed: 0, previousPending: 0, pendingCleared: 0, shortfall: 0, carryUsed: 0, finalPending: 0, carry: 0 });
-
+  const totals = rows.reduce((a, r) => { a.target += r.target; a.contributed += r.contributed; a.previousPending += r.previousPending; a.pendingCleared += r.pendingCleared; a.shortfall += r.currentShortfall; a.carryUsed += r.carryUsed; a.finalPending = r.finalPending; a.carry = r.remainingCarryForward; return a; }, { target: 0, contributed: 0, previousPending: 0, pendingCleared: 0, shortfall: 0, carryUsed: 0, finalPending: 0, carry: 0 });
   if (!rows.length) {
-    const tr = document.createElement("tr");
-    const td = document.createElement("td");
-    td.colSpan = 10;
-    td.textContent = "Monthly tracking starts on the selected contribution start date.";
-    tr.append(td);
-    body.append(tr);
+    const tr = document.createElement("tr"), td = document.createElement("td"); td.colSpan = 10; td.textContent = "Monthly tracking starts on the selected contribution start date."; tr.append(td); body.append(tr);
   } else {
     rows.forEach(r => {
       const tr = document.createElement("tr");
-      [
-        monthLabel(r.key),
-        money(r.target),
-        money(r.contributed),
-        money(r.previousPending),
-        money(r.pendingCleared),
-        money(r.currentShortfall),
-        money(r.carryUsed),
-        money(r.finalPending),
-        money(r.remainingCarryForward)
-      ].forEach(v => {
-        const td = document.createElement("td");
-        td.textContent = v;
-        tr.append(td);
-      });
-
-      const statusTd = document.createElement("td");
-      statusTd.append(createStatusButton(r.status));
-      tr.append(statusTd);
-
-      body.append(tr);
+      [monthLabel(r.key), money(r.target), money(r.contributed), money(r.previousPending), money(r.pendingCleared), money(r.currentShortfall), money(r.carryUsed), money(r.finalPending), money(r.remainingCarryForward)].forEach(v => { const td = document.createElement("td"); td.textContent = v; tr.append(td); });
+      const statusTd = document.createElement("td"); statusTd.append(createStatusButton(r.status)); tr.append(statusTd); body.append(tr);
     });
   }
-
-  const foot = document.getElementById(person === "Dad" ? "dadMonthlyFoot" : "meMonthlyFoot");
-  foot.replaceChildren();
-  const tr = document.createElement("tr");
-  tr.className = "grand-total-row";
-  [
-    "GRAND TOTAL",
-    money(totals.target),
-    money(totals.contributed),
-    money(totals.previousPending),
-    money(totals.pendingCleared),
-    money(totals.shortfall),
-    money(totals.carryUsed),
-    money(totals.finalPending),
-    money(totals.carry),
-    "—"
-  ].forEach(v => {
-    const td = document.createElement("td");
-    td.textContent = v;
-    tr.append(td);
-  });
+  const foot = document.getElementById(person === "Dad" ? "dadMonthlyFoot" : "meMonthlyFoot"); foot.replaceChildren();
+  const tr = document.createElement("tr"); tr.className = "grand-total-row";
+  ["GRAND TOTAL", money(totals.target), money(totals.contributed), money(totals.previousPending), money(totals.pendingCleared), money(totals.shortfall), money(totals.carryUsed), money(totals.finalPending), money(totals.carry), "—"].forEach(v => { const td = document.createElement("td"); td.textContent = v; tr.append(td); });
   foot.append(tr);
 }
 function renderHouseholdExpenseHistory() {
@@ -388,70 +350,65 @@ function renderHouseholdExpenseHistory() {
  const foot=document.getElementById("householdExpenseFoot");foot.replaceChildren();const tr=document.createElement("tr");tr.className="grand-total-row";
  ["GRAND TOTAL","All household expenses",money(total),`${expenses.length} expense${expenses.length===1?"":"s"}`].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.append(td);});foot.append(tr);
 }
-
 function renderHistory() {
- const body=document.getElementById("historyBody");body.replaceChildren();
- const txs=[...state.transactions].sort((a,b)=>b.date.localeCompare(a.date)||String(b.id).localeCompare(String(a.id)));
- let contributions=0,payments=0,householdExpenses=0;
- if(!txs.length){const tr=document.createElement("tr"),td=document.createElement("td");td.colSpan=6;td.textContent="No transactions recorded yet.";tr.append(td);body.append(tr);}
- else txs.forEach(t=>{
-  const debt=state.debts.find(d=>String(d.id)===String(t.debtId));
-  if(t.type==="Contribution")contributions+=Number(t.amount)||0;
-  if(t.type==="Payment")payments+=Number(t.amount)||0;
-  if(t.type==="HouseholdExpense")householdExpenses+=Number(t.amount)||0;
-  const tr=document.createElement("tr");
-  const personOrDebt=t.type==="Contribution"?t.person:t.type==="HouseholdExpense"?"Household":(debt?.name||"Deleted debt");
-  [formatDate(t.date),t.type,personOrDebt,money(t.amount),t.note||"—"].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.append(td);});
-  const actions=document.createElement("td");
-  if(t.type==="Contribution"||t.type==="HouseholdExpense"){
-   const edit=document.createElement("button");edit.type="button";edit.className="button secondary table-action-status";edit.textContent="Edit";edit.addEventListener("click",()=>t.type==="Contribution"?editContribution(t.id):editHouseholdExpense(t.id));
-   const del=document.createElement("button");del.type="button";del.className="button danger table-action";del.textContent="Delete";del.addEventListener("click",()=>t.type==="Contribution"?deleteContribution(t.id):deleteHouseholdExpense(t.id));
-   actions.append(edit,del);
-  } else actions.textContent="—";
-  tr.append(actions);body.append(tr);
- });
- const foot=document.getElementById("historyFoot");foot.replaceChildren();const tr=document.createElement("tr");tr.className="grand-total-row";
- ["GRAND TOTAL","—","Contributions / Payments / Household",money(contributions),`Payments: ${money(payments)} · Household expenses: ${money(householdExpenses)} · Net balance: ${money(contributions-payments-householdExpenses)}`,"—"].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.append(td);});foot.append(tr);
+  const body = document.getElementById("historyBody"); body.replaceChildren();
+  const txs = [...state.transactions].sort((a, b) => b.date.localeCompare(a.date) || String(b.id).localeCompare(String(a.id)));
+  let contributions = 0, payments = 0, householdExpenses = 0;
+  if (!txs.length) {
+    const tr = document.createElement("tr"), td = document.createElement("td"); td.colSpan = 8; td.textContent = "No transactions recorded yet."; tr.append(td); body.append(tr);
+  } else {
+    txs.forEach(t => {
+      const debt = state.debts.find(d => String(d.id) === String(t.debtId));
+      const amount = Number(t.amount) || 0;
+      if (t.type === "Contribution") contributions += amount;
+      if (t.type === "Payment") payments += amount;
+      if (t.type === "HouseholdExpense") householdExpenses += amount;
+      const tr = document.createElement("tr");
+      const personOrDebt = t.type === "Contribution" ? t.person : t.type === "HouseholdExpense" ? "Household" : (debt?.name || "Deleted debt");
+      [formatDate(t.date), t.type, personOrDebt, t.type === "Contribution" ? money(amount) : "—", t.type === "Payment" ? money(amount) : "—", t.type === "HouseholdExpense" ? money(amount) : "—", t.note || "—"].forEach(value => { const td = document.createElement("td"); td.textContent = value; tr.append(td); });
+      const actions = document.createElement("td");
+      const edit = document.createElement("button"); edit.type = "button"; edit.className = "button secondary table-action"; edit.textContent = "Edit";
+      edit.addEventListener("click", () => { if (t.type === "Contribution") editContribution(t.id); else if (t.type === "HouseholdExpense") editHouseholdExpense(t.id); else if (t.type === "Payment") editPayment(t.id); });
+      const del = document.createElement("button"); del.type = "button"; del.className = "button danger table-action"; del.textContent = "Delete";
+      del.addEventListener("click", () => { if (t.type === "Contribution") deleteContribution(t.id); else if (t.type === "HouseholdExpense") deleteHouseholdExpense(t.id); else if (t.type === "Payment") deletePayment(t.id); });
+      actions.append(edit, del); tr.append(actions); body.append(tr);
+    });
+  }
+  const foot = document.getElementById("historyFoot"); foot.replaceChildren();
+  const tr = document.createElement("tr"); tr.className = "grand-total-row";
+  const totalLabel = document.createElement("td"); totalLabel.colSpan = 3; totalLabel.textContent = "GRAND TOTAL"; tr.append(totalLabel);
+  [money(contributions), money(payments), money(householdExpenses), `Net Available Balance: ${money(contributions - payments - householdExpenses)}`, "—"].forEach(value => { const td = document.createElement("td"); td.textContent = value; tr.append(td); });
+  foot.append(tr);
 }
 
-// Center-screen processing overlay for all transaction submissions.
 function wait(ms) { return new Promise(resolve => window.setTimeout(resolve, ms)); }
 function setProcessingState(success, title, message) {
-  const backdrop=document.getElementById("processingBackdrop");
-  const spinner=document.getElementById("processingSpinner");
-  const successIcon=document.getElementById("processingSuccessIcon");
-  const bar=document.getElementById("processingProgressBar");
-  document.getElementById("processingTitle").textContent=title;
-  document.getElementById("processingMessage").textContent=message;
+  const backdrop=document.getElementById("processingBackdrop"), spinner=document.getElementById("processingSpinner"), successIcon=document.getElementById("processingSuccessIcon"), bar=document.getElementById("processingProgressBar");
+  document.getElementById("processingTitle").textContent=title; document.getElementById("processingMessage").textContent=message;
   spinner.classList.toggle("hidden",success); successIcon.classList.toggle("hidden",!success);
-  backdrop.classList.toggle("is-complete",success); bar.classList.toggle("complete",success);
-  backdrop.classList.remove("hidden");
+  backdrop.classList.toggle("is-complete",success); bar.classList.toggle("complete",success); backdrop.classList.remove("hidden");
 }
 async function runWithButtonFeedback(button, successText, action) {
   const originalHTML=button?.innerHTML||"";
   if(button) { button.disabled=true; button.setAttribute("aria-busy","true"); }
   setProcessingState(false,"Processing transaction","Please wait while we save your changes. Do not close this page.");
-  await wait(650); // give the browser time to paint the centered loading animation
+  await wait(650);
   let succeeded=false;
-  try { succeeded=await action()!==false; }
-  catch(error) { console.error(error); succeeded=false; }
-  if(succeeded) {
-    setProcessingState(true,successText,"Your transaction has been saved successfully.");
-    await wait(1050);
-  } else {
-    document.getElementById("processingBackdrop").classList.add("hidden");
-    showModal("Unable to complete","The transaction could not be saved. Please check your details and try again.");
-  }
+  try { succeeded=await action()!==false; } catch(error) { console.error(error); succeeded=false; }
+  if(succeeded) { setProcessingState(true,successText,"Your transaction has been saved successfully."); await wait(1050); }
+  else { document.getElementById("processingBackdrop").classList.add("hidden"); showModal("Unable to complete","The transaction could not be saved. Please check your details and try again."); }
   document.getElementById("processingBackdrop").classList.add("hidden");
   if(button) { button.innerHTML=originalHTML; button.disabled=false; button.removeAttribute("aria-busy"); }
   return succeeded;
 }
 
-// Debt creation
- document.getElementById("debtStartDate").value=todayISO();document.getElementById("contributionDate").value=todayISO();document.getElementById("paymentDate").value=todayISO();document.getElementById("householdExpenseDate").value=todayISO();
+document.getElementById("debtStartDate").value=todayISO();
+document.getElementById("contributionDate").value=todayISO();
+document.getElementById("paymentDate").value=todayISO();
+document.getElementById("householdExpenseDate").value=todayISO();
+
 document.getElementById("debtForm").addEventListener("submit",async e=>{
- e.preventDefault();
- const form=e.currentTarget;
+ e.preventDefault(); const form=e.currentTarget;
  const debt={id:editingDebtId||uid(),name:document.getElementById("debtName").value.trim(),original:Number(document.getElementById("debtAmount").value),rate:Number(document.getElementById("debtRate").value),interestMode:document.getElementById("debtInterestMode").value,startDate:document.getElementById("debtStartDate").value,purpose:document.getElementById("debtPurpose").value.trim(),items:document.getElementById("debtItems").value.trim(),notes:document.getElementById("debtNotes").value.trim()};
  if(!debt.name||!(debt.original>0)||!Number.isFinite(debt.rate)||debt.rate<0||!debt.startDate){showModal("Check details","Enter a debt name, valid principal, non-negative interest rate per 30 days and start date.");return;}
  if(debt.startDate>todayISO()){showModal("Invalid start date","Debt start date cannot be in the future.");return;}
@@ -463,90 +420,56 @@ document.getElementById("debtForm").addEventListener("submit",async e=>{
 });
 function editDebt(id) {
  const d=state.debts.find(x=>String(x.id)===String(id));if(!d)return;
- editingDebtId=d.id;
- document.getElementById("debtName").value=d.name;
- document.getElementById("debtAmount").value=d.original;
- document.getElementById("debtInterestMode").value="dailyPercent";
- document.getElementById("debtRate").value=d.rate;
- updateInterestRateLabel();
- document.getElementById("debtStartDate").value=d.startDate;
- document.getElementById("debtPurpose").value=d.purpose||"";
- document.getElementById("debtItems").value=d.items||"";
- document.getElementById("debtNotes").value=d.notes||"";
- document.getElementById("debtSubmitButton").textContent="Update Debt";
- document.getElementById("cancelDebtEdit").classList.remove("hidden");
- setView("createDebtView");
- document.getElementById("debtName").focus();
+ editingDebtId=d.id; document.getElementById("debtName").value=d.name; document.getElementById("debtAmount").value=d.original;
+ document.getElementById("debtInterestMode").value="dailyPercent"; document.getElementById("debtRate").value=d.rate; updateInterestRateLabel();
+ document.getElementById("debtStartDate").value=d.startDate; document.getElementById("debtPurpose").value=d.purpose||"";
+ document.getElementById("debtItems").value=d.items||""; document.getElementById("debtNotes").value=d.notes||"";
+ document.getElementById("debtSubmitButton").textContent="Update Debt"; document.getElementById("cancelDebtEdit").classList.remove("hidden");
+ setView("createDebtView"); document.getElementById("debtName").focus();
 }
-
-function resetDebtForm(){editingDebtId=null;const form=document.getElementById("debtForm");form.reset();document.getElementById("debtStartDate").value=todayISO();document.getElementById("debtSubmitButton").textContent="Save Debt";document.getElementById("cancelDebtEdit").classList.add("hidden");updateInterestRateLabel();}
+function resetDebtForm(){editingDebtId=null;document.getElementById("debtForm").reset();document.getElementById("debtStartDate").value=todayISO();document.getElementById("debtSubmitButton").textContent="Save Debt";document.getElementById("cancelDebtEdit").classList.add("hidden");updateInterestRateLabel();}
 document.getElementById("cancelDebtEdit").addEventListener("click",resetDebtForm);
 function updateInterestRateLabel(){document.getElementById("debtRateLabel").textContent="Interest rate per 30 days (%)";document.getElementById("debtRate").placeholder="2";}
 document.getElementById("debtInterestMode").addEventListener("change",updateInterestRateLabel);
 function deleteDebt(id) {const d=state.debts.find(x=>String(x.id)===String(id));if(!d)return;showModal("Delete debt?",`Delete “${d.name}”? Its payment history will remain in transaction history, but this debt will be removed from reports.`,async()=>{const previous=state.debts;state.debts=state.debts.filter(x=>String(x.id)!==String(id));try{await saveState();renderAll();}catch(error){state.debts=previous;throw error;}},true);}
 
-// Contributions and repayments
-function resetContributionForm(){
- editingContributionId=null;
- document.getElementById("contributionForm").reset();
- document.getElementById("contributionDate").value=todayISO();
- document.getElementById("contributionSubmitButton").textContent="Save Contribution";
- document.getElementById("cancelContributionEdit").classList.add("hidden");
-}
+function resetContributionForm(){editingContributionId=null;document.getElementById("contributionForm").reset();document.getElementById("contributionDate").value=todayISO();document.getElementById("contributionSubmitButton").textContent="Save Contribution";document.getElementById("cancelContributionEdit").classList.add("hidden");}
 function editContribution(id){
  const tx=state.transactions.find(t=>String(t.id)===String(id)&&t.type==="Contribution");if(!tx)return;
- editingContributionId=String(tx.id);
- document.getElementById("contributor").value=tx.person||"Dad";
- document.getElementById("contributionAmount").value=tx.amount;
- document.getElementById("contributionDate").value=tx.date;
- document.getElementById("contributionNote").value=tx.note||"";
- document.getElementById("contributionSubmitButton").textContent="Update Contribution";
- document.getElementById("cancelContributionEdit").classList.remove("hidden");
- setView("contributionView");
- window.scrollTo({top:0,behavior:"smooth"});
+ editingContributionId=String(tx.id); document.getElementById("contributor").value=tx.person||"Dad"; document.getElementById("contributionAmount").value=tx.amount;
+ document.getElementById("contributionDate").value=tx.date; document.getElementById("contributionNote").value=tx.note||"";
+ document.getElementById("contributionSubmitButton").textContent="Update Contribution"; document.getElementById("cancelContributionEdit").classList.remove("hidden");
+ setView("contributionView"); window.scrollTo({top:0,behavior:"smooth"});
 }
 function deleteContribution(id){
  const tx=state.transactions.find(t=>String(t.id)===String(id)&&t.type==="Contribution");if(!tx)return;
- showModal("Delete contribution?",`Are you sure you want to delete the ${money(tx.amount)} contribution from ${tx.person} dated ${formatDate(tx.date)}? This will update your available balance and contribution reports.`,async()=>{
-  const previous=state.transactions;state.transactions=state.transactions.filter(t=>String(t.id)!==String(id));
-  try{await saveState();renderAll();}catch(error){state.transactions=previous;throw error;}
- },true);
+ const totals=getTotals(), remainingContributions=totals.contributions-(Number(tx.amount)||0), alreadyUsed=totals.payments+totals.householdExpenses, balanceAfterDelete=remainingContributions-alreadyUsed;
+ if(balanceAfterDelete < -0.001){showModal("Insufficient available balance",`You cannot delete this contribution because the amount has already been used for debt clearance or household expenses. After deletion, the remaining contributions would be ${money(remainingContributions)}, but the amount already used is ${money(alreadyUsed)}. Insufficient available balance: ${money(Math.abs(balanceAfterDelete))}.`);return;}
+ showModal("Delete contribution?",`Are you sure you want to delete the ${money(tx.amount)} contribution from ${tx.person} dated ${formatDate(tx.date)}? This will update your available balance and contribution reports.`,async()=>{const previous=state.transactions;state.transactions=state.transactions.filter(t=>String(t.id)!==String(id));try{await saveState();renderAll();}catch(error){state.transactions=previous;throw error;}},true);
 }
 document.getElementById("cancelContributionEdit").addEventListener("click",resetContributionForm);
 document.getElementById("contributionForm").addEventListener("submit",async e=>{
- e.preventDefault();const form=e.currentTarget;
- const isEdit=Boolean(editingContributionId);
+ e.preventDefault(); const isEdit=Boolean(editingContributionId);
  const tx={id:editingContributionId||uid(),type:"Contribution",person:document.getElementById("contributor").value,amount:Number(document.getElementById("contributionAmount").value),date:document.getElementById("contributionDate").value,note:document.getElementById("contributionNote").value.trim()};
  if(!(tx.amount>0)||!Number.isFinite(tx.amount)||!tx.date){showModal("Invalid contribution","Enter a positive amount and a valid contribution date. Future-dated contributions are allowed.");return;}
  const index=isEdit?state.transactions.findIndex(t=>String(t.id)===String(editingContributionId)):-1;
  if(isEdit&&index<0){showModal("Contribution not found","This contribution no longer exists. Refresh the report and try again.");resetContributionForm();return;}
  const previous=isEdit?{...state.transactions[index]}:null;
+ const totals=getTotals(), oldAmount=isEdit?(Number(state.transactions[index].amount)||0):0, contributionsAfterSave=totals.contributions-oldAmount+tx.amount, alreadyUsed=totals.payments+totals.householdExpenses, balanceAfterSave=contributionsAfterSave-alreadyUsed;
+ if(balanceAfterSave < -0.001){showModal("Insufficient available balance",`You cannot ${isEdit?"update":"save"} this contribution to ${money(tx.amount)}. Debt clearance and household expenses have already used ${money(alreadyUsed)}, but the remaining total contributions would be ${money(contributionsAfterSave)}. Insufficient available balance: ${money(Math.abs(balanceAfterSave))}.`);return;}
  const button=e.submitter||document.getElementById("contributionSubmitButton");
- await runWithButtonFeedback(button,isEdit?"Contribution updated":"Contribution saved",async()=>{
-  if(isEdit)state.transactions[index]=tx;else state.transactions.push(tx);
-  try{await saveState();}catch(error){if(isEdit)state.transactions[index]=previous;else state.transactions.pop();throw error;}
-  resetContributionForm();renderAll();return true;
- });
+ await runWithButtonFeedback(button,isEdit?"Contribution updated":"Contribution saved",async()=>{if(isEdit)state.transactions[index]=tx;else state.transactions.push(tx);try{await saveState();}catch(error){if(isEdit)state.transactions[index]=previous;else state.transactions.pop();throw error;}resetContributionForm();renderAll();return true;});
 });
-function resetHouseholdExpenseForm(){
- editingHouseholdExpenseId=null;document.getElementById("householdExpenseForm").reset();
- document.getElementById("householdExpenseDate").value=todayISO();
- document.getElementById("householdExpenseSubmitButton").textContent="Save Household Expense";
- document.getElementById("cancelHouseholdExpenseEdit").classList.add("hidden");
-}
+
+function resetHouseholdExpenseForm(){editingHouseholdExpenseId=null;document.getElementById("householdExpenseForm").reset();document.getElementById("householdExpenseDate").value=todayISO();document.getElementById("householdExpenseSubmitButton").textContent="Save Household Expense";document.getElementById("cancelHouseholdExpenseEdit").classList.add("hidden");}
 function editHouseholdExpense(id){
  const tx=state.transactions.find(t=>String(t.id)===String(id)&&t.type==="HouseholdExpense");if(!tx)return;
- editingHouseholdExpenseId=String(tx.id);document.getElementById("householdExpenseAmount").value=tx.amount;
- document.getElementById("householdExpenseDate").value=tx.date;document.getElementById("householdExpenseNote").value=tx.note||"";
- document.getElementById("householdExpenseSubmitButton").textContent="Update Household Expense";
- document.getElementById("cancelHouseholdExpenseEdit").classList.remove("hidden");setView("householdExpenseView");window.scrollTo({top:0,behavior:"smooth"});
+ editingHouseholdExpenseId=String(tx.id);document.getElementById("householdExpenseAmount").value=tx.amount;document.getElementById("householdExpenseDate").value=tx.date;document.getElementById("householdExpenseNote").value=tx.note||"";
+ document.getElementById("householdExpenseSubmitButton").textContent="Update Household Expense";document.getElementById("cancelHouseholdExpenseEdit").classList.remove("hidden");setView("householdExpenseView");window.scrollTo({top:0,behavior:"smooth"});
 }
 function deleteHouseholdExpense(id){
  const tx=state.transactions.find(t=>String(t.id)===String(id)&&t.type==="HouseholdExpense");if(!tx)return;
- showModal("Delete household expense?",`Delete the ${money(tx.amount)} household expense dated ${formatDate(tx.date)}? The amount will be added back to your available balance.`,async()=>{
-  const previous=state.transactions;state.transactions=state.transactions.filter(t=>String(t.id)!==String(id));
-  try{await saveState();renderAll();}catch(error){state.transactions=previous;throw error;}
- },true);
+ showModal("Delete household expense?",`Delete the ${money(tx.amount)} household expense dated ${formatDate(tx.date)}? The amount will be added back to your available balance.`,async()=>{const previous=state.transactions;state.transactions=state.transactions.filter(t=>String(t.id)!==String(id));try{await saveState();renderAll();}catch(error){state.transactions=previous;throw error;}},true);
 }
 document.getElementById("cancelHouseholdExpenseEdit").addEventListener("click",resetHouseholdExpenseForm);
 document.getElementById("householdExpenseForm").addEventListener("submit",async e=>{
@@ -558,49 +481,78 @@ document.getElementById("householdExpenseForm").addEventListener("submit",async 
  if(amount>available+0.001){showModal("Insufficient available balance",`This expense is higher than the available balance. Available balance for this expense: ${money(available)}.`);return;}
  const tx={id:isEdit?editingHouseholdExpenseId:uid(),type:"HouseholdExpense",amount,date,note};
  const previous=isEdit?{...state.transactions[index]}:null;const button=e.submitter||document.getElementById("householdExpenseSubmitButton");
- await runWithButtonFeedback(button,isEdit?"Household expense updated":"Household expense saved",async()=>{
-  if(isEdit)state.transactions[index]=tx;else state.transactions.push(tx);
-  try{await saveState();}catch(error){if(isEdit)state.transactions[index]=previous;else state.transactions.pop();throw error;}
-  resetHouseholdExpenseForm();renderAll();return true;
- });
+ await runWithButtonFeedback(button,isEdit?"Household expense updated":"Household expense saved",async()=>{if(isEdit)state.transactions[index]=tx;else state.transactions.push(tx);try{await saveState();}catch(error){if(isEdit)state.transactions[index]=previous;else state.transactions.pop();throw error;}resetHouseholdExpenseForm();renderAll();return true;});
 });
 
-document.getElementById("paymentForm").addEventListener("submit",async e=>{
- e.preventDefault();const form=e.currentTarget;
- const debt=state.debts.find(d=>String(d.id)===document.getElementById("paymentDebt").value);
- const amount=Number(document.getElementById("paymentAmount").value),date=document.getElementById("paymentDate").value,available=getTotals().balance;
- if(!debt){showModal("Select a debt","Create or select a debt before recording a payment.");return;}
- if(!(amount>0)||!Number.isFinite(amount)||!date||date>todayISO()){showModal("Invalid payment","Enter a positive payment and a date that is today or earlier.");return;}
- if(date<debt.startDate){showModal("Invalid payment date","Payment date cannot be before the debt start date.");return;}
- if(amount>available+0.001){showModal("No available balance",`You cannot make this payment because it is higher than your available balance. Available balance: ${money(available)}. Please enter an amount within the available balance.`);return;}
- const snap=debtSnapshot(debt,date);if(amount>snap.total+0.001){showModal("Payment too high",`Outstanding amount on ${formatDate(date)} is ${money(snap.total)}.`);return;}
- const tx={id:uid(),type:"Payment",debtId:debt.id,amount,date,note:document.getElementById("paymentNote").value.trim()};
- const button=e.submitter||form.querySelector('button[type="submit"]');
- const ok=await runWithButtonFeedback(button,"Payment saved",async()=>{state.transactions.push(tx);try{await saveState();}catch(error){state.transactions.pop();throw error;}form.reset();document.getElementById("paymentDate").value=todayISO();document.getElementById("householdExpenseDate").value=todayISO();renderAll();return true;});
- 
+function resetPaymentForm() {
+  editingPaymentId = null; const form = document.getElementById("paymentForm"); form.reset(); document.getElementById("paymentDate").value = todayISO();
+  const submitButton = form.querySelector('button[type="submit"]');
+  if (submitButton && paymentSubmitOriginalText !== null) submitButton.textContent = paymentSubmitOriginalText;
+  paymentSubmitOriginalText = null;
+  if (paymentCancelButton) { paymentCancelButton.remove(); paymentCancelButton = null; }
+}
+function editPayment(id) {
+  const tx = state.transactions.find(t => String(t.id) === String(id) && t.type === "Payment"); if (!tx) return;
+  editingPaymentId = String(tx.id); const form = document.getElementById("paymentForm"), submitButton = form.querySelector('button[type="submit"]');
+  if (submitButton) {
+    if (paymentSubmitOriginalText === null) paymentSubmitOriginalText = submitButton.textContent;
+    submitButton.textContent = "Update Payment";
+    if (!paymentCancelButton) {
+      paymentCancelButton = document.createElement("button"); paymentCancelButton.type = "button"; paymentCancelButton.className = "button secondary"; paymentCancelButton.textContent = "Cancel Edit";
+      submitButton.insertAdjacentElement("afterend", paymentCancelButton);
+      paymentCancelButton.addEventListener("click", () => { resetPaymentForm(); renderAll(); });
+    }
+  }
+  setView("clearDebtView"); document.getElementById("paymentDebt").value = String(tx.debtId); document.getElementById("paymentAmount").value = tx.amount;
+  document.getElementById("paymentDate").value = tx.date; document.getElementById("paymentNote").value = tx.note || ""; updatePaymentLimit(); window.scrollTo({ top: 0, behavior: "smooth" });
+}
+function deletePayment(id) {
+  const tx = state.transactions.find(t => String(t.id) === String(id) && t.type === "Payment"); if (!tx) return;
+  const debt = state.debts.find(d => String(d.id) === String(tx.debtId));
+  showModal("Delete debt payment?", `Delete the ${money(tx.amount)} payment for ${debt?.name || "Deleted debt"} dated ${formatDate(tx.date)}? The debt outstanding amount and available balance will be recalculated.`, async () => {
+    const previousTransactions = state.transactions;
+    state.transactions = state.transactions.filter(t => String(t.id) !== String(id));
+    try { await saveState(); if (String(editingPaymentId) === String(id)) resetPaymentForm(); renderAll(); } catch (error) { state.transactions = previousTransactions; throw error; }
+  }, true);
+}
+document.getElementById("paymentForm").addEventListener("submit", async e => {
+  e.preventDefault(); const form = e.currentTarget, isEdit = Boolean(editingPaymentId), paymentId = editingPaymentId;
+  const debtId = document.getElementById("paymentDebt").value, debt = state.debts.find(item => String(item.id) === String(debtId));
+  const amount = Number(document.getElementById("paymentAmount").value), date = document.getElementById("paymentDate").value, note = document.getElementById("paymentNote").value.trim();
+  const existingPayment = isEdit ? state.transactions.find(t => String(t.id) === String(paymentId) && t.type === "Payment") : null;
+  if (isEdit && !existingPayment) { showModal("Payment not found", "This payment no longer exists. Refresh the report and try again."); resetPaymentForm(); renderAll(); return; }
+  if (!debt) { showModal("Select a debt", "Create or select a debt before recording a payment."); return; }
+  if (!(amount > 0) || !Number.isFinite(amount) || !date || date > todayISO()) { showModal("Invalid payment", "Enter a positive payment and a date that is today or earlier."); return; }
+  if (date < debt.startDate) { showModal("Invalid payment date", "Payment date cannot be before the debt start date."); return; }
+  const available = getTotals().balance + (isEdit ? Number(existingPayment.amount) || 0 : 0);
+  if (amount > available + 0.001) { showModal("No available balance", `You cannot make this payment because it is higher than your available balance. Available balance: ${money(available)}.`); return; }
+  const snapshot = debtSnapshot(debt, date, isEdit ? paymentId : null);
+  if (amount > snapshot.total + 0.001) { showModal("Payment too high", `Outstanding amount on ${formatDate(date)} is ${money(snapshot.total)}.`); return; }
+  const updatedTransaction = { id: isEdit ? paymentId : uid(), type: "Payment", debtId: debt.id, amount, date, note };
+  const transactionIndex = isEdit ? state.transactions.findIndex(t => String(t.id) === String(paymentId)) : -1;
+  if (isEdit && transactionIndex < 0) { showModal("Payment not found", "This payment no longer exists. Refresh the report and try again."); resetPaymentForm(); renderAll(); return; }
+  const previousTransaction = isEdit ? { ...state.transactions[transactionIndex] } : null;
+  const submitButton = e.submitter || form.querySelector('button[type="submit"]');
+  const saved = await runWithButtonFeedback(submitButton, isEdit ? "Payment updated" : "Payment saved", async () => {
+    if (isEdit) state.transactions[transactionIndex] = updatedTransaction; else state.transactions.push(updatedTransaction);
+    try { await saveState(); } catch (error) { if (isEdit) state.transactions[transactionIndex] = previousTransaction; else state.transactions.pop(); throw error; }
+    renderAll(); return true;
+  });
+  if (saved) { resetPaymentForm(); renderAll(); }
 });
 
-// Report-page bulk reset controls. Each destructive action requires confirmation.
 async function applyBulkReset(label, mutate){
- const previous={debts:state.debts,transactions:state.transactions,contributionStartDate:state.contributionStartDate};
- mutate();
+ const previous={debts:state.debts,transactions:state.transactions,contributionStartDate:state.contributionStartDate}; mutate();
  try{await saveState();resetContributionForm();renderAll();showModal("Records updated",label);}
  catch(error){state.debts=previous.debts;state.transactions=previous.transactions;state.contributionStartDate=previous.contributionStartDate;throw error;}
 }
-document.getElementById("resetDebtsBtn").addEventListener("click",()=>{
- showModal("Reset all debts?","This permanently deletes every debt and its linked payment transactions from Firebase. Contribution records will be kept. Are you sure you want to proceed?",()=>applyBulkReset("All debts and their related payments have been removed. Contributions were kept.",()=>{state.debts=[];state.transactions=state.transactions.filter(t=>t.type!=="Payment");}),true);
-});
-document.getElementById("resetContributionsBtn").addEventListener("click",()=>{
- showModal("Reset all contributions?","This permanently deletes every contribution transaction from Firebase. Debts and debt payment records will be kept. Your available balance may change. Are you sure?",()=>applyBulkReset("All contribution records have been removed. Debts and payments were kept.",()=>{state.transactions=state.transactions.filter(t=>t.type!=="Contribution");}),true);
-});
-document.getElementById("resetPaymentsBtn").addEventListener("click",()=>{
- showModal("Reset debt cleared history?","This permanently deletes all debt payment and clearance transactions from Firebase. Your debts, contributions, and household expenses will be kept. Debt outstanding amounts and available balance will be recalculated. Are you sure you want to proceed?",()=>applyBulkReset("All debt cleared history has been removed. Debts, contributions, and household expenses were kept.",()=>{state.transactions=state.transactions.filter(t=>t.type!=="Payment");}),true);
-});
+document.getElementById("resetDebtsBtn").addEventListener("click",()=>{ showModal("Reset all debts?","This permanently deletes every debt and its linked payment transactions from Firebase. Contribution records will be kept. Are you sure you want to proceed?",()=>applyBulkReset("All debts and their related payments have been removed. Contributions were kept.",()=>{state.debts=[];state.transactions=state.transactions.filter(t=>t.type!=="Payment");}),true); });
+document.getElementById("resetContributionsBtn").addEventListener("click",()=>{ showModal("Reset all contributions?","This permanently deletes every contribution transaction from Firebase. Debts and debt payment records will be kept. Your available balance may change. Are you sure?",()=>applyBulkReset("All contribution records have been removed. Debts and payments were kept.",()=>{state.transactions=state.transactions.filter(t=>t.type!=="Contribution");}),true); });
+document.getElementById("resetPaymentsBtn").addEventListener("click",()=>{ showModal("Reset debt cleared history?","This permanently deletes all debt payment and clearance transactions from Firebase. Your debts, contributions, and household expenses will be kept. Debt outstanding amounts and available balance will be recalculated. Are you sure you want to proceed?",()=>applyBulkReset("All debt cleared history has been removed. Debts, contributions, and household expenses were kept.",()=>{state.transactions=state.transactions.filter(t=>t.type!=="Payment");}),true); });
 
 function csvEscape(v){return `"${String(v??"").replace(/"/g,'""')}"`;}
 document.getElementById("exportBtn").addEventListener("click",()=>{const rows=[["Debt","Purpose","Principal","Accrued Interest","Interest Mode / Daily Interest","Debt Start Date","Total Days","Months + Days","Total Outstanding"]];state.debts.forEach(d=>{const s=debtSnapshot(d,todayISO());rows.push([d.name,d.purpose,s.principal.toFixed(2),s.interest.toFixed(2),`Daily prorated rate ${Number(d.rate).toFixed(2)}% / 30 days; ${s.dailyInterest.toFixed(4)} per day`,d.startDate,s.days,s.duration,s.total.toFixed(2)]);});rows.push([], ["Transaction Date","Type","Person / Debt","Amount","Details"]);state.transactions.forEach(t=>{const d=state.debts.find(x=>String(x.id)===String(t.debtId));rows.push([t.date,t.type,t.type==="Contribution"?t.person:t.type==="HouseholdExpense"?"Household":(d?.name||"Deleted debt"),t.amount.toFixed(2),t.note]);});const csv=rows.map(row=>row.map(csvEscape).join(",")).join("\r\n");const blob=new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8;"}),url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download=`debt-tracker-${todayISO()}.csv`;a.click();URL.revokeObjectURL(url);});
 
-// Contribution-cycle start date is configurable and saved separately from debt data.
 const cycleStartInput=document.getElementById("contributionStartDate");
 cycleStartInput.value=getCycleStart();
 document.getElementById("cycleDuePill").textContent=`Cycle starts on day ${Number(getCycleStart().slice(8,10))} each month`;
@@ -609,9 +561,257 @@ document.getElementById("saveCycleStart").addEventListener("click",()=>{
  if(!value){showModal("Start date required","Choose a contribution tracking start date.");return;}
  const previousCycleStart=state.contributionStartDate;state.contributionStartDate=value;saveState().then(()=>{document.getElementById("cycleDuePill").textContent=`Cycle starts on day ${Number(value.slice(8,10))} each month`;renderMonthlyReport();showModal("Start date updated","Contribution cycles will now be calculated from the selected date. Existing contributions before this date will not be included.");}).catch(error=>{state.contributionStartDate=previousCycleStart;console.error(error);showModal("Firebase save failed","Could not save the contribution start date. Check your connection and database rules.");});
 });
-// Light/dark theme preference.
+
 const themeToggle=document.getElementById("themeToggle");
 function applyTheme(theme){document.body.dataset.theme=theme;themeToggle.textContent=theme==="dark"?"☀️ Light mode":"🌙 Dark mode";localStorage.setItem("debtTracker.theme",theme);}
 applyTheme(localStorage.getItem("debtTracker.theme")||"light");
 themeToggle.addEventListener("click",()=>applyTheme(document.body.dataset.theme==="dark"?"light":"dark"));
+
+
+// ============================================================
+// PIN ACCESS, 5-MIN SESSION, COLLAPSIBLE DATA CONTROLS & LOCKOUT
+// ============================================================
+const pinBackdrop = document.getElementById("pinBackdrop");
+const pinForm = document.getElementById("pinForm");
+const pinIcon = document.getElementById("pinIcon");
+const pinEyebrow = document.getElementById("pinEyebrow");
+const pinTitle = document.getElementById("pinTitle");
+const pinSubtitle = document.getElementById("pinSubtitle");
+const pinError = document.getElementById("pinError");
+const pinCancelBtn = document.getElementById("pinCancelBtn");
+const pinSubmitBtn = document.getElementById("pinSubmitBtn");
+const otpInputs = [...document.querySelectorAll(".otp-digit")];
+
+const lockoutBackdrop = document.getElementById("lockoutBackdrop");
+const lockoutMessage = document.getElementById("lockoutMessage");
+const lockoutCountdown = document.getElementById("lockoutCountdown");
+
+const sessionTimerPill = document.getElementById("sessionTimerPill");
+const logoutBtn = document.getElementById("logoutBtn");
+const dataControlsToggle = document.getElementById("dataControlsToggle");
+const dataControlsBody = document.getElementById("dataControlsBody");
+const dataControlsLockBadge = document.getElementById("dataControlsLockBadge");
+
+function formatMMSS(ms) {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const mins = String(Math.floor(totalSec / 60)).padStart(2, "0");
+  const secs = String(totalSec % 60).padStart(2, "0");
+  return `${mins}:${secs}`;
+}
+
+function clearOtpInputs() {
+  otpInputs.forEach(inp => { inp.value = ""; });
+  setTimeout(() => otpInputs[0]?.focus(), 40);
+}
+
+function getEnteredPin() {
+  return otpInputs.map(inp => inp.value.trim()).join("");
+}
+
+function getLockUntil() {
+  return Number(localStorage.getItem(SEC_KEYS.lockUntil)) || 0;
+}
+
+function getSessionExpiry() {
+  return Number(localStorage.getItem(SEC_KEYS.sessionExpiry)) || 0;
+}
+
+function getFailedWebsiteAttempts() {
+  return Number(localStorage.getItem(SEC_KEYS.failedAttempts)) || 0;
+}
+
+function lockDataControls() {
+  isDataControlsUnlocked = false;
+  dataControlsBody.classList.add("hidden");
+  dataControlsToggle.setAttribute("aria-expanded", "false");
+  dataControlsLockBadge.textContent = "🔒 Locked";
+  dataControlsLockBadge.classList.remove("unlocked");
+}
+
+function unlockDataControls() {
+  isDataControlsUnlocked = true;
+  dataControlsBody.classList.remove("hidden");
+  dataControlsToggle.setAttribute("aria-expanded", "true");
+  dataControlsLockBadge.textContent = "🔓 Unlocked";
+  dataControlsLockBadge.classList.add("unlocked");
+}
+
+function triggerLockout(reasonText) {
+  const until = Date.now() + LOCKOUT_DURATION_MS;
+  localStorage.setItem(SEC_KEYS.lockUntil, String(until));
+  localStorage.setItem(SEC_KEYS.lockReason, reasonText);
+  localStorage.removeItem(SEC_KEYS.sessionExpiry);
+  localStorage.removeItem(SEC_KEYS.failedAttempts);
+  lockDataControls();
+  applySecurityState();
+}
+
+function logoutSession() {
+  localStorage.removeItem(SEC_KEYS.sessionExpiry);
+  lockDataControls();
+  applySecurityState();
+}
+
+function openPinModal(mode) {
+  activePinMode = mode;
+  pinError.textContent = "";
+  clearOtpInputs();
+
+  if (mode === "admin") {
+    pinIcon.textContent = "🛡️";
+    pinIcon.className = "pin-icon is-admin";
+    pinEyebrow.textContent = "DATA CONTROLS";
+    pinTitle.textContent = "Admin Verification";
+    pinSubtitle.textContent = "Enter the 4-digit Admin PIN to unlock Manage tracker records. Warning: 1 incorrect attempt will immediately log you out and lock access for 1 hour.";
+    pinCancelBtn.classList.remove("hidden");
+    pinSubmitBtn.textContent = "Verify Admin PIN";
+  } else {
+    pinIcon.textContent = "🔐";
+    pinIcon.className = "pin-icon";
+    pinEyebrow.textContent = "DEBT CLEARANCE TRACKER";
+    pinTitle.textContent = "Access Required";
+    pinSubtitle.textContent = "Enter your 4-digit Website PIN to access the tracker for 5 minutes.";
+    pinCancelBtn.classList.add("hidden");
+    pinSubmitBtn.textContent = "Unlock Website";
+  }
+  pinBackdrop.classList.remove("hidden");
+}
+
+function closePinModal() {
+  pinBackdrop.classList.add("hidden");
+  pinError.textContent = "";
+}
+
+function applySecurityState() {
+  const now = Date.now();
+  const lockUntil = getLockUntil();
+
+  // 1. Check active 1-hour lockout
+  if (lockUntil > now) {
+    document.body.classList.add("is-locked");
+    sessionTimerPill.classList.add("hidden");
+    logoutBtn.classList.add("hidden");
+    closePinModal();
+    lockoutMessage.textContent =
+      localStorage.getItem(SEC_KEYS.lockReason) ||
+      "Too many incorrect PIN attempts. Your website access has been locked for security reasons.";
+    lockoutCountdown.textContent = formatMMSS(lockUntil - now);
+    lockoutBackdrop.classList.remove("hidden");
+    return;
+  }
+
+  // Clear expired lock
+  if (lockUntil > 0 && lockUntil <= now) {
+    localStorage.removeItem(SEC_KEYS.lockUntil);
+    localStorage.removeItem(SEC_KEYS.lockReason);
+  }
+  lockoutBackdrop.classList.add("hidden");
+
+  // 2. Check active 5-minute website session
+  const sessionExpiry = getSessionExpiry();
+  if (sessionExpiry > now) {
+    document.body.classList.remove("is-locked");
+    if (activePinMode === "website" && !pinBackdrop.classList.contains("hidden")) {
+      closePinModal();
+    }
+    sessionTimerPill.textContent = `Session: ${formatMMSS(sessionExpiry - now)}`;
+    sessionTimerPill.classList.remove("hidden");
+    logoutBtn.classList.remove("hidden");
+    return;
+  }
+
+  // Session expired or not logged in
+  if (sessionExpiry > 0 && sessionExpiry <= now) {
+    localStorage.removeItem(SEC_KEYS.sessionExpiry);
+  }
+  lockDataControls();
+  document.body.classList.add("is-locked");
+  sessionTimerPill.classList.add("hidden");
+  logoutBtn.classList.add("hidden");
+  if (pinBackdrop.classList.contains("hidden") || activePinMode !== "website") {
+    openPinModal("website");
+  }
+}
+
+// OTP box UX: auto-advance, backspace, paste support
+otpInputs.forEach((input, idx) => {
+  input.addEventListener("input", () => {
+    input.value = input.value.replace(/\D/g, "").slice(0, 1);
+    if (input.value && idx < otpInputs.length - 1) {
+      otpInputs[idx + 1].focus();
+    }
+  });
+  input.addEventListener("keydown", e => {
+    if (e.key === "Backspace" && !input.value && idx > 0) {
+      otpInputs[idx - 1].focus();
+    }
+  });
+  input.addEventListener("paste", e => {
+    e.preventDefault();
+    const digits = (e.clipboardData.getData("text") || "").replace(/\D/g, "").slice(0, otpInputs.length);
+    digits.split("").forEach((d, i) => { otpInputs[i].value = d; });
+    const nextIdx = Math.min(digits.length, otpInputs.length - 1);
+    otpInputs[nextIdx]?.focus();
+  });
+});
+
+pinForm.addEventListener("submit", e => {
+  e.preventDefault();
+  const entered = getEnteredPin();
+  if (entered.length !== 4) {
+    pinError.textContent = "Please enter all 4 digits.";
+    return;
+  }
+
+  if (activePinMode === "website") {
+    if (entered === WEBSITE_PIN) {
+      localStorage.setItem(SEC_KEYS.sessionExpiry, String(Date.now() + SESSION_DURATION_MS));
+      localStorage.removeItem(SEC_KEYS.failedAttempts);
+      closePinModal();
+      applySecurityState();
+    } else {
+      const attempts = getFailedWebsiteAttempts() + 1;
+      localStorage.setItem(SEC_KEYS.failedAttempts, String(attempts));
+      const remaining = MAX_WEBSITE_ATTEMPTS - attempts;
+      if (attempts >= MAX_WEBSITE_ATTEMPTS) {
+        triggerLockout("3 incorrect Website PIN attempts were entered. Your website access has been locked for 1 hour for security reasons.");
+      } else {
+        pinError.textContent = `Incorrect Website PIN. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining before 1-hour lockout.`;
+        clearOtpInputs();
+      }
+    }
+  } else if (activePinMode === "admin") {
+    if (entered === ADMIN_PIN) {
+      closePinModal();
+      unlockDataControls();
+    } else {
+      // 1 wrong Admin PIN attempt -> immediate logout + 1 hour lock
+      triggerLockout("An incorrect Admin PIN was entered for DATA CONTROLS. You have been logged out and website access has been locked for 1 hour for security reasons.");
+    }
+  }
+});
+
+pinCancelBtn.addEventListener("click", () => {
+  closePinModal();
+});
+
+logoutBtn.addEventListener("click", () => {
+  logoutSession();
+});
+
+dataControlsToggle.addEventListener("click", () => {
+  if (isDataControlsUnlocked) {
+    // Allow collapsing/expanding while unlocked within the same 5-min session
+    const isHidden = dataControlsBody.classList.toggle("hidden");
+    dataControlsToggle.setAttribute("aria-expanded", String(!isHidden));
+  } else {
+    openPinModal("admin");
+  }
+});
+
+// Tick every second to enforce 5-minute session expiry & 1-hour lockout countdown
+if (securityTimerInterval) clearInterval(securityTimerInterval);
+securityTimerInterval = setInterval(applySecurityState, 1000);
+
+applySecurityState();
 initializeData();
