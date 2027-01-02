@@ -4407,7 +4407,7 @@ id="UnPaid-${c.name}"
 
                 jsPDF: {
                     unit: 'mm',
-                    format: 'a2',      // keep A3 (better than A2 stability)
+                    format: 'a1',      // keep A3 (better than A2 stability)
                     orientation: 'landscape'
                 },
 
@@ -4419,6 +4419,8 @@ id="UnPaid-${c.name}"
             html2pdf().set(opt).from(element).save();
             hideProcessingPopup();
         }
+
+        
         async function openPopup1() {
             document.getElementById("myModal1").style.display = "flex";
         }
