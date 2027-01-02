@@ -825,6 +825,7 @@ function generateCustomerTable(data) {
             var editid = customerPhone + "v";
 
             if (activity.Name.toLowerCase().trim() == formname.trim()) {
+                console.log("Generating customer table... " + JSON.stringify(activity));
 
                 headname = activity.Name;
                 if (headname.toLowerCase() === "biyyam reddy") {
@@ -890,7 +891,7 @@ function generateCustomerTable(data) {
                 let hourstripsprice = activity.HoursTripsAmount || 0;
                 let loadingtripsprice = activity.TripsPrice || 0;
                 let jcbtripsprice = activity.JcbTripPrice || 0;
-                let actualtripprice = hourstripsprice == 0 ? loadingtripsprice : hourstripsprice;
+                let actualtripprice = hourstripsprice == 0 || hourstripsprice == "--" ? loadingtripsprice : hourstripsprice;
                 if (activity.HoursDrivers !== undefined &&
                     activity.HoursDrivers !== "undefined" &&
                     activity.HoursDrivers !== null) {
